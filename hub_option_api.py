@@ -32,12 +32,38 @@ from typing import List, Optional
 import pandas as pd
 
 # ---- data_hub 路径注入 ----
-_HUB_ROOT = '/Coze/Drive/dataHub_三级体系'
-if not os.path.isdir(_HUB_ROOT):
-    # 兜底：沙箱/容器内只挂到云盘完整视图时（生产命中第一分支，行为不变）
-    _alt = '/opt/coze/.fuse_drive/dataHub_三级体系'
-    if os.path.isdir(_alt):
-        _HUB_ROOT = _alt
+def _resolve_hub_root() -> str:
+    """定位 DataHub 仓库根：环境变量 → 同级 checkout → 已安装包 → 云盘兜底。
+
+    2026-11-30：原先写死云盘根（/Coze/Drive/...），沙箱/新机上没有云盘就 import 失败，
+    期权链取数整条断掉（chain_daily 一直 0 行）。改成与 data_hub、stock-dashboard
+    同一套解析顺序，换机器只改一个环境变量。
+    """
+    for env in ("DATA_HUB_PATH", "DATAHUB_DIR", "EDB_REPO"):
+        p = (os.environ.get(env) or "").strip()
+        if p and os.path.isdir(os.path.join(p, "data_hub")):
+            return os.path.abspath(os.path.expanduser(p))
+    here = os.path.dirname(os.path.abspath(__file__))
+    for cand in (os.path.join(os.path.dirname(here), "datahub-multi-tier"),
+                 os.path.join(here, "datahub-multi-tier")):
+        cand = os.path.abspath(cand)
+        if os.path.isdir(os.path.join(cand, "data_hub")):
+            return cand
+    try:
+        import importlib.util as _iu
+        spec = _iu.find_spec("data_hub")
+        locs = list(getattr(spec, "submodule_search_locations", None) or []) if spec else []
+        if locs:
+            return os.path.dirname(os.path.abspath(locs[0]))
+    except Exception:
+        pass
+    for alt in ('/Coze/Drive/dataHub_三级体系', '/opt/coze/.fuse_drive/dataHub_三级体系'):
+        if os.path.isdir(alt):
+            return alt
+    return ""
+
+
+_HUB_ROOT = _resolve_hub_root()
 
 _SRC = None
 
