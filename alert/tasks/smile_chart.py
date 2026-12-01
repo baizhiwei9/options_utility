@@ -40,6 +40,13 @@ import sqlite3
 # ==================== 项目路径引导 ====================
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(os.path.dirname(_HERE))
+# 2026-12-01：直接 `python3 alert/tasks/smile_chart.py` 运行时 sys.path[0]
+#   是 alert/tasks，`import calc` 会找不到 → 补上项目根与 calc 子目录。
+for _sub in (_ROOT, os.path.join(_ROOT, 'calc'), os.path.join(_ROOT, 'calc', 'cn'),
+             os.path.join(_ROOT, 'config'), os.path.join(_ROOT, 'alert'),
+             os.path.join(_ROOT, 'alert', 'notifier')):
+    if _sub not in sys.path:
+        sys.path.insert(0, _sub)
 
 from calc.cn.iv_history import (                      # noqa: E402
     atm_term_from_day, iv_percentile_thresholds, RISK_FREE,
@@ -58,7 +65,13 @@ try:
     OUT_DIR = _outputs_dir()
 except Exception:                                     # noqa: BLE001
     OUT_DIR = os.path.join(_ROOT, 'outputs')
-CHAIN_DB = os.environ.get('OPTION_CHAIN_DB') or os.path.join(OUT_DIR, 'option_chain.db')
+# 2026-12-01 修：链库统一走 store.chain_db_path()（优先 DataHub 统一库），
+#   否则采集器写新库、这边读旧的 outputs/option_chain.db，永远差几天。
+try:
+    from calc.db.store import chain_db_path as _chain_db_path
+    CHAIN_DB = _chain_db_path()
+except Exception:                                     # noqa: BLE001
+    CHAIN_DB = os.environ.get('OPTION_CHAIN_DB') or os.path.join(OUT_DIR, 'option_chain.db')
 IV_HIST = os.path.join(WS, '.cache', 'opt_iv_hist.json')
 
 # 5 宽基（**不含上证50 / 50ETF**）

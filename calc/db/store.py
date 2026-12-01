@@ -116,6 +116,38 @@ def outputs_dir():
     return OUTPUT_DIR
 
 
+def chain_db_path():
+    """期权逐合约链库（chain_daily）的唯一路径口径。
+
+    ⚠️ 2026-12-01 修：采集器已整体迁到 DataHub 统一库
+    （``data_hub.core.dbpath.DB_PATH``，默认 ``~/.local/share/datahub/datahub.db``），
+    但读方（微笑图 / 日报 / PCR）还在读旧的 ``outputs/option_chain.db``，
+    结果写库写新库、读库读旧库 —— 旧库停在 11-27，天天「库中无当日数据」。
+
+    判定顺序：
+      1. 环境变量 ``OPTION_CHAIN_DB``（显式覆盖，测试/迁移用）
+      2. DataHub 统一库，且其中 chain_daily 确有数据（按 trade_date 抽查）
+      3. 旧口径 ``outputs/option_chain.db``（兜底，只读老环境）
+    """
+    env = os.environ.get('OPTION_CHAIN_DB')
+    if env:
+        return env
+    try:
+        from data_hub.core.dbpath import DB_PATH as _hub_db
+        import sqlite3 as _sq
+        if os.path.exists(_hub_db):
+            _c = _sq.connect('file:%s?mode=ro' % _hub_db, uri=True, timeout=5)
+            try:
+                ok = _c.execute("select 1 from chain_daily limit 1").fetchone()
+            finally:
+                _c.close()
+            if ok:
+                return _hub_db
+    except Exception:                                     # noqa: BLE001
+        pass
+    return os.path.join(OUTPUT_DIR, 'option_chain.db')
+
+
 # ==================== 库注册表 ====================
 # name → (文件名, 说明, 主键时间列)
 DBS = {
