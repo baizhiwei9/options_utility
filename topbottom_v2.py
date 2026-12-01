@@ -102,13 +102,14 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 #   deriv_pcr_history.csv、pcr_daily_cache/ 等）仍在「主对话/output」，
 #   故输出根显式钉住该目录，避免合并后 OUTPUT_DIR 漂到 dataHub_三级体系/output
 #   导致幂等状态丢失、同日重复推送。可用 TOP_BOTTOM_DATA_ROOT 覆盖。
-_DATA_ROOT = os.environ.get('TOP_BOTTOM_DATA_ROOT',
-                            '/Coze/Drive/蓁宝/所有对话/主对话/output')
-if not os.path.isdir(_DATA_ROOT):
-    _alt = '/opt/coze/.fuse_drive/蓁宝/所有对话/主对话/output'
-    if os.path.isdir(_alt):
-        _DATA_ROOT = _alt
-OUTPUT_DIR = _DATA_ROOT
+_DATA_ROOT = (os.environ.get('TOP_BOTTOM_DATA_ROOT') or '').strip()
+if not _DATA_ROOT:
+    for _cand in ('/Coze/Drive/蓁宝/所有对话/主对话/output',
+                  '/opt/coze/.fuse_drive/蓁宝/所有对话/主对话/output'):
+        if os.path.isdir(_cand):
+            _DATA_ROOT = _cand
+            break
+OUTPUT_DIR = _DATA_ROOT or os.path.join(SCRIPT_DIR, 'output')
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 # 复用模块路径
@@ -136,16 +137,26 @@ os.environ.setdefault('LARK_CLI_NO_PROXY', '1')
 DATAHUB_SCRIPTS_DIR = os.path.join(_LEGACY_AGENT_DIR, "codeact", "scripts")
 # 2026-11-17 改造：data_hub 主库优先（含 core/collectors 完整分层），
 # codeact/scripts 下的旧副本降为兜底——否则 data_hub.core 解析失败。
-_HUB_ROOT = '/Coze/Drive/dataHub_三级体系'
-if not os.path.isdir(_HUB_ROOT):
-    # 兜底：沙箱/容器内只挂到云盘完整视图时（生产命中第一分支，行为不变）
-    _alt = '/opt/coze/.fuse_drive/dataHub_三级体系'
-    if os.path.isdir(_alt):
-        _HUB_ROOT = _alt
+# 环境变量优先（DATA_HUB_PATH / DATAHUB_DIR / EDB_REPO），云盘双挂载仅作兜底。
+_HUB_ROOT = ''
+for _env in ('DATA_HUB_PATH', 'DATAHUB_DIR', 'EDB_REPO'):
+    _hv = (os.environ.get(_env) or '').strip()
+    if _hv and os.path.isdir(os.path.join(_hv, 'data_hub')):
+        _HUB_ROOT = _hv
+        break
+if not _HUB_ROOT:
+    for _cand in ('/Coze/Drive/dataHub_三级体系',
+                  '/opt/coze/.fuse_drive/dataHub_三级体系'):
+        if os.path.isdir(_cand):
+            _HUB_ROOT = _cand
+            break
+# 只注入真实存在的目录，避免把不存在的路径（甚至空串=当前目录）塞进 sys.path。
 for _p in (DATAHUB_SCRIPTS_DIR, _HUB_ROOT):
+    if not _p or not os.path.isdir(_p):
+        continue
     while _p in sys.path:
         sys.path.remove(_p)
-    sys.path.insert(0, _p)   # 循环结束后 _HUB_ROOT 位于 sys.path[0]
+    sys.path.insert(0, _p)
 
 # ---- EDB SQLite 主库（统一一份，2026-11-24 调整）----
 # 全平台只有一份 EDB：<data_hub 仓库根>/data_hub/edb/data/edb.sqlite3

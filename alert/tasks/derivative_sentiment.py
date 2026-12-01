@@ -151,7 +151,7 @@ _option_pcr_mod = None
 try:
     _opc_spec = importlib.util.spec_from_file_location(
         "option_pcr",
-        os.path.join(SCRIPT_DIR, "option_pcr.py")
+        os.path.join(_OPT_ROOT, "option_pcr.py")
     )
     _option_pcr_mod = importlib.util.module_from_spec(_opc_spec)
     _opc_spec.loader.exec_module(_option_pcr_mod)

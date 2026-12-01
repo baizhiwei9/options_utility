@@ -78,9 +78,23 @@ warnings.filterwarnings('ignore')
 # Tushare初始化（PCR主数据源）
 # ============================================================
 import tushare as ts
-TS_TOKEN = os.environ.get("TS_TOKEN", "")  # 已脱敏：原为硬编码明文，见 config/private.py
-ts.set_token(TS_TOKEN)
-pro = ts.pro_api()
+# 凭证引导与 deriv_v2 同源：环境变量 > config/credentials.py（private.py 不进仓库）。
+_cred_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config')
+if _cred_dir not in sys.path:
+    sys.path.insert(0, _cred_dir)
+try:
+    from credentials import TS_TOKEN as _TS_TOKEN
+except Exception:  # noqa: BLE001
+    _TS_TOKEN = os.environ.get("TS_TOKEN", "")
+if _TS_TOKEN:
+    ts.set_token(_TS_TOKEN)
+# pro 优先走 data_hub（代理/限频/熔断/IP轮动），不可用时回退 tushare 默认入口。
+try:
+    from hub_option_api import get_pro
+    pro = get_pro()
+except Exception as _pro_err:  # noqa: BLE001
+    print(f"[WARN] data_hub 托管 pro 初始化失败，回退 ts.pro_api(): {_pro_err}")
+    pro = ts.pro_api()
 
 # ============================================================
 # 路径配置 - 复用现有模块
@@ -89,10 +103,12 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 OUTPUT_DIR = os.path.join(os.path.dirname(SCRIPT_DIR), 'output')
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-# 复用option_monitor.py的路径
-OPTION_MONITOR_DIR = "/Coze/Drive/蓁宝/所有对话/主对话/市场情绪监控/scripts"
-FEISHU_PUSH_PATH = "/Coze/Drive/蓁宝/所有对话/主对话/feishu_push.py"
-BOTTOM_MONITOR_PATH = "/Coze/Drive/中期风险偏好/codeact/scripts/market_bottom_monitor.py"
+# 复用 path 全部收敛到本仓库，不再依赖云盘绝对路径（新机/沙箱不存在）。
+OPTION_MONITOR_DIR = os.path.join(SCRIPT_DIR, 'calc')
+FEISHU_PUSH_PATH = os.path.join(SCRIPT_DIR, 'alert', 'notifier', 'feishu_push.py')
+BOTTOM_MONITOR_PATH = os.environ.get(
+    'BOTTOM_MONITOR_PATH',
+    os.path.join(SCRIPT_DIR, 'alert', 'tasks', 'bottom_redline.py'))
 
 # 添加复用路径
 for p in [OPTION_MONITOR_DIR, os.path.dirname(FEISHU_PUSH_PATH), os.path.dirname(BOTTOM_MONITOR_PATH)]:
