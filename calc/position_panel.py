@@ -85,13 +85,22 @@ def setup_font():
                 cands.append(f)
     except Exception:
         pass
+    # 2026-12-01 补：本机只装了 Noto Serif CJK（无 Sans），
+    #   不注册就一路 findfont 报错 → 图上中文全变方块。加到候选里兜底。
+    try:
+        for f in _fm.findSystemFonts():
+            low = os.path.basename(f).lower()
+            if 'notoserifcjk' in low or 'noto serif cjk' in low or 'notoserifsc' in low:
+                cands.append(f)
+    except Exception:
+        pass
     for c in cands:
         try:
             _fm.fontManager.addfont(c)
         except Exception:
             continue
     _family = ['Noto Sans SC', 'Noto Sans CJK SC', 'Noto Sans CJK JP', 'Source Han Sans SC',
-               'WenQuanYi Zen Hei', 'Microsoft YaHei', 'SimHei', 'DejaVu Sans']
+               'Noto Serif CJK SC', 'WenQuanYi Zen Hei', 'Microsoft YaHei', 'SimHei', 'DejaVu Sans']
     plt.rcParams['font.family'] = _family
     plt.rcParams['font.sans-serif'] = _family
     plt.rcParams['axes.unicode_minus'] = False
@@ -209,23 +218,32 @@ def draw_panel(ax, data, theme='dark', show_legend=True, annotate=True,
     exps = data['expiries']
     oi_m, vol_m = data['oi_month'], data['vol_month']
     oi_t, vol_t = data['oi_total'] / 1e4, data['vol_total'] / 1e4
+    # 2026-12-01 修：中证1000 股指期权（MO）新浪 T 型报价不返回成交量，
+    #   vol 全 0 时右轴被撑成 0~1e-8，「成交量（万张）」全是 0 假刻度 + 峰值标注
+    #   「成交峰 0万张」误导。检测到全 0 就关掉右轴，只画持仓侧。
+    has_vol = bool(len(vol_t)) and float(np.nanmax(vol_t)) > 1e-9
 
     for k, e in enumerate(exps):
         col_o = C['oi_month'][k % len(C['oi_month'])]
         col_v = C['vol_month'][k % len(C['vol_month'])]
         ax.plot(x, oi_m[e] / 1e4, '-', color=col_o, lw=lwm, alpha=0.95,
                 label='%s 持仓' % _exp_label(e, data['dte']))
-        ax2.plot(x, vol_m[e] / 1e4, '--', color=col_v, lw=lwm, alpha=0.95,
-                 label='%s 成交' % _exp_label(e, data['dte']))
+        if has_vol:
+            ax2.plot(x, vol_m[e] / 1e4, '--', color=col_v, lw=lwm, alpha=0.95,
+                     label='%s 成交' % _exp_label(e, data['dte']))
 
     ax.plot(x, oi_t, '-o', color=C['oi_total'], lw=lwt, ms=3.4 if theme == 'dark' else 7,
             zorder=5, label='持仓量 合计')
-    ax2.plot(x, vol_t, '--s', color=C['vol_total'], lw=lwt * 0.9, ms=3.2 if theme == 'dark' else 6.5,
-             zorder=5, label='成交量 合计')
+    if has_vol:
+        ax2.plot(x, vol_t, '--s', color=C['vol_total'], lw=lwt * 0.9, ms=3.2 if theme == 'dark' else 6.5,
+                 zorder=5, label='成交量 合计')
 
     ax.set_facecolor(C['panel'])
     ax.set_ylim(0, max(oi_t.max(), (oi_m[e].max() / 1e4) if exps else 0) * 1.28 or 1)
-    ax2.set_ylim(0, max(vol_t.max(), 1e-9) * 1.32)
+    if has_vol:
+        ax2.set_ylim(0, max(float(np.nanmax(vol_t)), 1e-9) * 1.32)
+    else:
+        ax2.set_ylim(0, 1)          # 占位，稍后整根轴隐藏
     span = x[-1] - x[0] if len(x) > 1 else 1.0
     ax.set_xlim(x[0] - 0.06 * span, x[-1] + 0.06 * span)
 
@@ -237,7 +255,11 @@ def draw_panel(ax, data, theme='dark', show_legend=True, annotate=True,
     ax2.tick_params(axis='y', colors=C['vol_total'], labelsize=fs * 0.9)
     ax.set_xlabel('行权价（元）', fontsize=fs * 1.12, color=C['text'])
     ax.set_ylabel('持仓量（万张）', fontsize=fs * 1.12, color=C['oi_total'])
-    ax2.set_ylabel('成交量（万张）', fontsize=fs * 1.12, color=C['vol_total'])
+    if has_vol:
+        ax2.set_ylabel('成交量（万张）', fontsize=fs * 1.12, color=C['vol_total'])
+    else:
+        ax2.set_visible(False)
+        ax.tick_params(right=False)
     ax.grid(True, alpha=0.2, color=C['grid'], ls=':')
     for sp in ax.spines.values():
         sp.set_color(C['grid'])
@@ -268,19 +290,26 @@ def draw_panel(ax, data, theme='dark', show_legend=True, annotate=True,
                     fontsize=fs * 0.95, color=C['oi_total'], ha='center', va='bottom',
                     bbox=dict(boxstyle='round,pad=0.24', fc=C['panel'], ec=C['oi_total'], lw=0.7, alpha=0.95),
                     arrowprops=dict(arrowstyle='-', color=C['oi_total'], lw=0.8, shrinkA=0, shrinkB=4))
-        kv = x[vo[0]]
-        tv = '合计成交峰 %g · %.1f万张' % (kv, vo[1] / 1e4)
-        if spot:
-            tv += '（距ETF %+.1f%%）' % ((kv / spot - 1) * 100)
-        ax2.annotate(tv, xy=(kv, vo[1] / 1e4),
-                     xytext=(kv + 0.10 * span, vo[1] / 1e4 * 0.92),
-                     fontsize=fs * 0.95, color=C['vol_total'], ha='center', va='top',
-                     bbox=dict(boxstyle='round,pad=0.24', fc=C['panel'], ec=C['vol_total'], lw=0.7, alpha=0.95),
-                     arrowprops=dict(arrowstyle='-', color=C['vol_total'], lw=0.8, shrinkA=0, shrinkB=4))
+        if has_vol:
+            kv = x[vo[0]]
+            tv = '合计成交峰 %g · %.1f万张' % (kv, vo[1] / 1e4)
+            if spot:
+                tv += '（距ETF %+.1f%%）' % ((kv / spot - 1) * 100)
+            ax2.annotate(tv, xy=(kv, vo[1] / 1e4),
+                         xytext=(kv + 0.10 * span, vo[1] / 1e4 * 0.92),
+                         fontsize=fs * 0.95, color=C['vol_total'], ha='center', va='top',
+                         bbox=dict(boxstyle='round,pad=0.24', fc=C['panel'], ec=C['vol_total'], lw=0.7, alpha=0.95),
+                         arrowprops=dict(arrowstyle='-', color=C['vol_total'], lw=0.8, shrinkA=0, shrinkB=4))
+        else:
+            ax.text(0.99, 0.02, '该标的当日无成交量数据（仅持仓量）',
+                    transform=ax.transAxes, ha='right', va='bottom',
+                    fontsize=fs * 0.85, color=C['text'], alpha=0.7)
 
     if show_legend:
         h1, l1 = ax.get_legend_handles_labels()
         h2, l2 = ax2.get_legend_handles_labels()
+        if not has_vol:
+            h2, l2 = [], []
         ncol = 2 if theme == 'dark' else 2
         ax.legend(h1 + h2, l1 + l2, ncol=ncol, fontsize=fs * (0.88 if theme == 'dark' else 0.82),
                   loc='upper right', frameon=True, framealpha=0.9,
@@ -289,9 +318,23 @@ def draw_panel(ax, data, theme='dark', show_legend=True, annotate=True,
     return ax2
 
 
-def build_figure(data, theme='light', figsize=(17.5, 9.2), title=None):
+def auto_figsize(data, theme='light'):
+    """按行权价档位数量自适应画幅（2026-12-01 加）。
+
+    原来固定 (17.5, 9.2) + 400dpi → 一张 7000×3700px、1.4MB，纯属浪费；
+    32 档和 10 档用同一画幅，档位密的时候横轴标签挤成一团。
+    现在：宽 = 7.5 + 0.22×档位数（9.5~16 英寸），高 = 宽×0.52。
+    """
+    n = len(data.get('strikes') or [])
+    w = float(min(16.0, max(9.5, 7.5 + 0.22 * n)))
+    return (w, round(w * 0.52, 2))
+
+
+def build_figure(data, theme='light', figsize=None, title=None):
     """独立成图（单标的）：返回 fig。"""
     C = LIGHT if theme == 'light' else DARK
+    if figsize is None:
+        figsize = auto_figsize(data, theme)
     fig, ax = plt.subplots(figsize=figsize)
     fig.patch.set_facecolor(C['bg'])
     draw_panel(ax, data, theme=theme, show_legend=True, annotate=True)
@@ -308,12 +351,22 @@ def main():
     ap.add_argument('--codes', default=DEFAULT_CODES,
                     help='标的代码，逗号分隔（默认 %s）' % DEFAULT_CODES)
     ap.add_argument('--out-dir', default=None, help='输出目录（默认 outputs/）')
-    ap.add_argument('--dpi', type=int, default=400, help='PNG 分辨率（默认 400）')
+    ap.add_argument('--dpi', type=int, default=150,
+                    help='PNG 分辨率（默认 150；2026-12-01 由 400 下调，400 会出 7000px 巨图）')
     ap.add_argument('--no-pdf', action='store_true', help='不输出 PDF')
     ap.add_argument('--json', action='store_true', help='stdout 输出读数 JSON')
     args = ap.parse_args()
 
-    out_dir = args.out_dir or os.path.join(PROJECT_DIR, 'outputs')
+    if args.out_dir:
+        out_dir = args.out_dir
+    else:
+        # 2026-12-01：默认跟随统一产出目录（store.outputs_dir()），
+        #   否则会写进仓库内 outputs/ 副本，和云盘真库分叉。
+        try:
+            from calc.db.store import outputs_dir as _od
+            out_dir = _od()
+        except Exception:                               # noqa: BLE001
+            out_dir = os.path.join(PROJECT_DIR, 'outputs')
     os.makedirs(out_dir, exist_ok=True)
     date_str = datetime.datetime.now().strftime('%Y%m%d')
     codes = [c.strip() for c in str(args.codes).split(',') if c.strip()]
