@@ -25,7 +25,10 @@ from datetime import timedelta
 
 # ============ 路径配置 ============
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_DIR = os.path.dirname(SCRIPT_DIR)
+# 2026-12-01 修正：原来是 alert/ 而非项目根 —— 产物落进 alert/outputs/，
+# 而任务侧（stock-dashboard case）与 case_summary 一律读项目根 outputs/，
+# 结果是「文件明明产出了，下游永远判缺」。这里上溯两级到项目根。
+PROJECT_DIR = os.path.dirname(os.path.dirname(SCRIPT_DIR))
 OUTPUT_DIR = os.path.join(PROJECT_DIR, 'outputs')
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
