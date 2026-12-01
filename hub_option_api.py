@@ -64,6 +64,11 @@ def _resolve_hub_root() -> str:
 
 
 _HUB_ROOT = _resolve_hub_root()
+# 2026-12-02：只算出根目录还不够——_resolve_hub_root() 命中「源码 checkout」分支时
+# data_hub 并不在 sys.path 里，_get_source() 直接 ModuleNotFoundError。
+# 这里统一注入，调用方（deriv_v2 等）无需各自再拼 /Coze/Drive 字面路径。
+if _HUB_ROOT and _HUB_ROOT not in sys.path:
+    sys.path.insert(0, _HUB_ROOT)
 
 _SRC = None
 

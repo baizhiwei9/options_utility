@@ -94,8 +94,14 @@ except Exception:  # noqa: BLE001
 if _TS_TOKEN:
     ts.set_token(_TS_TOKEN)
 # 2026-11-17 改造：pro 统一由 data_hub 托管（代理/限频/熔断/IP轮动复用）
-from hub_option_api import get_pro  # noqa: E402
-pro = get_pro()
+# 2026-12-02：data_hub 不可用时降级到 tushare 默认入口，不能因 import 期
+# get_pro() 抛错导致整个模块导入失败（topbottom_v2 / 顶底任务依赖本文件）。
+try:
+    from hub_option_api import get_pro  # noqa: E402
+    pro = get_pro()
+except Exception as _pro_err:  # noqa: BLE001
+    print(f"[WARN] data_hub 托管 pro 初始化失败，回退 ts.pro_api(): {_pro_err}")
+    pro = ts.pro_api()
 
 # ============================================================
 # 路径配置 - 复用现有模块
@@ -108,20 +114,26 @@ _OPT_ROOT = SCRIPT_DIR
 # deriv_alert_state.json（告警幂等）、pcr_daily_cache/ 都在这里，
 # 合并后若跟着 SCRIPT_DIR 漂走会导致幂等状态丢失、重复推送。
 # 可用 TOP_BOTTOM_DATA_ROOT 覆盖（与 topbottom_v2.py 同源）。
-_DATA_ROOT = os.environ.get('TOP_BOTTOM_DATA_ROOT',
-                            '/Coze/Drive/蓁宝/所有对话/主对话/output')
-if not os.path.isdir(_DATA_ROOT):
-    _alt = '/opt/coze/.fuse_drive/蓁宝/所有对话/主对话/output'
-    if os.path.isdir(_alt):
-        _DATA_ROOT = _alt
-OUTPUT_DIR = _DATA_ROOT
+_DATA_ROOT = (os.environ.get('TOP_BOTTOM_DATA_ROOT') or '').strip()
+if not _DATA_ROOT:
+    for _cand in ('/Coze/Drive/蓁宝/所有对话/主对话/output',
+                  '/opt/coze/.fuse_drive/蓁宝/所有对话/主对话/output'):
+        if os.path.isdir(_cand):
+            _DATA_ROOT = _cand
+            break
+# 云盘双挂载都不在（沙箱/新机）时落到仓库内 output/，避免 os.makedirs 在
+# 只读或不存在的 /Coze 下直接抛 PermissionError 而中断 import。
+OUTPUT_DIR = _DATA_ROOT or os.path.join(SCRIPT_DIR, 'output')
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 # 复用路径（2026-11-17 改造：option_monitor 指向 patch 版 options_refactor/calc，
 # 飞书推送指向 options/alert/notifier，不再依赖旧的 市场情绪监控/scripts 副本）
 OPTION_MONITOR_DIR = os.path.join(SCRIPT_DIR, 'calc')
 FEISHU_PUSH_PATH = os.path.join(_OPT_ROOT, "alert", "notifier", "feishu_push.py")
-BOTTOM_MONITOR_PATH = "/Coze/Drive/中期风险偏好/codeact/scripts/market_bottom_monitor.py"
+# 邮件配置来源：原写死云盘旧副本（该目录已不存在），改为环境变量 → options 内真源。
+BOTTOM_MONITOR_PATH = os.environ.get(
+    'BOTTOM_MONITOR_PATH',
+    os.path.join(_OPT_ROOT, "alert", "tasks", "bottom_redline.py"))
 
 # 添加复用路径
 for p in [OPTION_MONITOR_DIR, os.path.dirname(FEISHU_PUSH_PATH), os.path.dirname(BOTTOM_MONITOR_PATH)]:
@@ -183,13 +195,10 @@ except ImportError:
 #   本模块只保留业务侧逻辑：合约筛选（剔除最近到期月）+ 5日成交量累加。
 # ============================================================
 try:
-    _DH_ROOT = '/Coze/Drive/dataHub_三级体系'
-    if not os.path.isdir(_DH_ROOT):
-        # 兜底：沙箱/容器内只挂到云盘完整视图时（生产命中第一分支，行为不变）
-        _alt = '/opt/coze/.fuse_drive/dataHub_三级体系'
-        if os.path.isdir(_alt):
-            _DH_ROOT = _alt
-    if _DH_ROOT not in sys.path:
+    # 统一用 hub_option_api 的解析结果（环境变量 DATA_HUB_PATH 等优先），
+    # 不再在这里重复写死云盘路径。
+    from hub_option_api import _HUB_ROOT as _DH_ROOT
+    if _DH_ROOT and _DH_ROOT not in sys.path:
         sys.path.insert(0, _DH_ROOT)
     from data_hub.core.option_metrics import calc_pcr_from_df as _calc_pcr_from_df
 except Exception as _e:

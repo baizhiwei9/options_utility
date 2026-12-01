@@ -100,11 +100,13 @@ OUTPUT_DIR = os.path.join(os.path.dirname(SCRIPT_DIR), 'output')
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 # 复用模块路径
-EXISTING_MONITOR = os.path.join(SCRIPT_DIR, 'derivative_sentiment_monitor.py')
+# 情绪层真源在仓库内即为 deriv_src.py（根目录 src 版），
+# 原来指向的 derivative_sentiment_monitor.py 在仓库里根本不存在，导入恒失败。
+EXISTING_MONITOR = os.path.join(SCRIPT_DIR, 'deriv_src.py')
 # 2026-11-10 合并期修正：原为三处主机绝对路径，改为「项目内优先 + 环境变量兜底」
 _LEGACY_AGENT_DIR = os.environ.get("LEGACY_AGENT_DIR", os.path.dirname(_OPT_ROOT))
 FEISHU_PUSH_PATH = os.path.join(_OPT_ROOT, "alert", "notifier", "feishu_push.py")
-OPTION_MONITOR_DIR = os.path.join(_LEGACY_AGENT_DIR, "市场情绪监控", "scripts")
+OPTION_MONITOR_DIR = os.path.join(_OPT_ROOT, "calc")  # 期权链/指标统一收归 calc/
 
 # ---- lark-cli 配置引导（crontab 环境不会继承会话环境变量）----
 # 2026-10-23：crontab 直接调度时环境里没有 LARKSUITE_CLI_* 变量，lark-cli 会返回
@@ -121,14 +123,34 @@ os.environ.setdefault('LARK_CLI_NO_PROXY', '1')
 # Tushare初始化（2026-10-23：统一走 data_hub 入口，不再硬编码 token）
 # ============================================================
 DATAHUB_SCRIPTS_DIR = os.path.join(_LEGACY_AGENT_DIR, "codeact", "scripts")
-if DATAHUB_SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, DATAHUB_SCRIPTS_DIR)
+# 2026-12-02：data_hub 根目录按「环境变量 → 同级 checkout → 云盘双挂载」解析，
+# 原实现只认云盘旧副本，新机/沙箱上 import 必失败且回退分支又没 set_token。
+_HUB_ROOT = ''
+for _env in ('DATA_HUB_PATH', 'DATAHUB_DIR', 'EDB_REPO'):
+    _hv = (os.environ.get(_env) or '').strip()
+    if _hv and os.path.isdir(os.path.join(_hv, 'data_hub')):
+        _HUB_ROOT = _hv
+        break
+if not _HUB_ROOT:
+    for _cand in (os.path.join(os.path.dirname(_OPT_ROOT), 'datahub-multi-tier'),
+                  os.path.join(_OPT_ROOT, 'datahub-multi-tier'),
+                  '/Coze/Drive/dataHub_三级体系',
+                  '/opt/coze/.fuse_drive/dataHub_三级体系'):
+        if os.path.isdir(os.path.join(_cand, 'data_hub')) or (
+                _cand.startswith('/') and os.path.isdir(_cand)):
+            _HUB_ROOT = _cand
+            break
+for _p in (DATAHUB_SCRIPTS_DIR, _HUB_ROOT):
+    if _p and os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
 try:
     from data_hub.tushare_config import get_tushare_pro
     pro = get_tushare_pro()
     print("[OK] tushare 统一走 data_hub.tushare_config")
 except Exception as _ts_err:  # noqa
     import tushare as ts
+    if TS_TOKEN:
+        ts.set_token(TS_TOKEN)
     pro = ts.pro_api()
     print(f"[WARN] data_hub tushare 入口不可用，回退 tushare 默认: {_ts_err}")
 API_SLEEP = 0.5
