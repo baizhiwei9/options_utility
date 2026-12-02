@@ -9,7 +9,7 @@
     沪深300 / 中证500 / 中证1000 / 创业板指 / 科创50
 
 两端数据来源（本脚本只做调用与合成，不重算指标）：
-    · 技术面：/root/techAnly-summary（TECH_ROOT，默认该路径）
+    · 技术面：/root/AnchorStructor/techAnly-summary（TECH_ROOT，默认该路径）
         misc/engine/tech_summary.py  → 日线取数 / VWAP 六轨 / SMC
         misc/engine/tech_buypoint.py → 缠论买卖点（analyse_one 的结构化结果）
       为避免污染本进程 sys.path / 避免卡死，**用子进程跑并解析 JSON**，180s 超时。
@@ -44,7 +44,7 @@ while _p != os.path.dirname(_p) and not (
     _p = os.path.dirname(_p)
 _OPT_ROOT = _p
 
-TECH_ROOT = os.environ.get('TECH_ROOT', '/root/techAnly-summary')
+TECH_ROOT = os.environ.get('TECH_ROOT', '/root/AnchorStructor/techAnly-summary')
 
 # 5 个宽基：指数中文名 → (tech 目标名, risk_layer target key)
 BOARD = [
