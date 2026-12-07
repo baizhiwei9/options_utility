@@ -34,7 +34,8 @@ import pandas as pd
 from config.paths import CN_DATA_DIR
 
 __all__ = ["default_db_path", "connect", "init_schema", "upsert_metrics",
-           "load_series", "latest", "available_targets", "HORIZONS"]
+           "load_series", "latest", "available_targets",
+           "put_config", "get_config", "HORIZONS"]
 
 HORIZONS = (5, 20)
 FIELDS = ("spot", "sigma_ann", "std_h", "skew", "kurt",
@@ -65,6 +66,11 @@ CREATE TABLE IF NOT EXISTS tail_metrics (
 );
 CREATE INDEX IF NOT EXISTS idx_tail_target_date
     ON tail_metrics(target, trade_date);
+CREATE TABLE IF NOT EXISTS tail_config (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at TEXT
+);
 """
 
 
@@ -162,3 +168,30 @@ def available_targets(path: Optional[str] = None) -> pd.DataFrame:
          "FROM tail_metrics GROUP BY target")
     with connect(path) as conn:
         return pd.read_sql_query(q, conn)
+
+
+def put_config(cfg: dict, path: Optional[str] = None) -> int:
+    """把口径参数快照写进库（key/value），便于回算时确认当时用的哪套参数。"""
+    import json as _json
+    now = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    rows = [(str(k), _json.dumps(v, ensure_ascii=False), now) for k, v in cfg.items()]
+    with connect(path) as conn:
+        conn.executemany(
+            "INSERT INTO tail_config (key, value, updated_at) VALUES (?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            rows)
+        conn.commit()
+    return len(rows)
+
+
+def get_config(path: Optional[str] = None) -> dict:
+    import json as _json
+    with connect(path) as conn:
+        df = pd.read_sql_query("SELECT key, value, updated_at FROM tail_config", conn)
+    out = {}
+    for _, r in df.iterrows():
+        try:
+            out[r.key] = _json.loads(r.value)
+        except Exception:
+            out[r.key] = r.value
+    return out

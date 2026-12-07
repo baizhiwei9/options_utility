@@ -31,10 +31,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 import hub_option_api as hub  # noqa: E402
 from calc.cn.tail_prob import compute_tail_metrics  # noqa: E402
-from calc.cn.tail_store import (HORIZONS, latest, load_series,  # noqa: E402
+from calc.cn.tail_store import (HORIZONS, latest, put_config,  # noqa: E402
                                 upsert_metrics)
 
-# 标的 → (交易所, 期权链 opt_code, 标的代码, 标的类型)
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+CONFIG_PATH = os.path.join(ROOT, "config", "tail_prob.json")
+
+# 标的 → (交易所, 期权链 opt_code, 标的代码, 标的类型)；配置文件存在时以配置为准
 TARGETS: Dict[str, dict] = {
     "300ETF":   dict(exchange="SSE",  opt_code="OP510300.SH", underlying="510300.SH", kind="fund"),
     "500ETF":   dict(exchange="SSE",  opt_code="OP510500.SH", underlying="510500.SH", kind="fund"),
@@ -44,6 +47,35 @@ TARGETS: Dict[str, dict] = {
 }
 
 _BASIC_CACHE: Dict[str, pd.DataFrame] = {}
+
+
+def load_config(path: Optional[str] = None) -> dict:
+    """读口径配置（config/tail_prob.json）；不存在返回空 dict，走代码内默认。"""
+    import json
+    p = path or CONFIG_PATH
+    if not os.path.exists(p):
+        return {}
+    with open(p, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def apply_config(cfg: dict) -> None:
+    """配置里的 targets 覆盖代码默认值；口径参数（horizons/metrics）只做校验。"""
+    if cfg.get("targets"):
+        TARGETS.clear()
+        TARGETS.update(cfg["targets"])
+    hs = cfg.get("horizons")
+    if hs and tuple(hs) != HORIZONS:
+        print("⚠️ 配置 horizons=%s，当前实现固定 %s，以代码为准" % (hs, HORIZONS))
+
+
+def _resolve_db(cfg: dict, db: Optional[str]) -> Optional[str]:
+    if db:
+        return db
+    p = cfg.get("db")
+    if not p:
+        return None
+    return p if os.path.isabs(p) else os.path.join(ROOT, p)
 
 FIELDS = ("sigma_ann", "std_h", "skew", "kurt", "p3sig", "p5", "p10",
           "u3sig", "u5", "u10")
@@ -115,8 +147,11 @@ def _shift(date: str, days: int) -> str:
 
 
 def run(targets: List[str], start: str, end: str, db: Optional[str] = None,
-        sleep: float = 0.0) -> pd.DataFrame:
+        sleep: float = 0.0, cfg: Optional[dict] = None) -> pd.DataFrame:
     """计算 [start, end] 内每个交易日的指标并入库，返回写入明细。"""
+    cfg = cfg or {}
+    db = _resolve_db(cfg, db)
+    min_legs = int(cfg.get("min_legs") or 40)
     # 日历要比 end 多拉一段：20 日目标日在未来，但概率只用当日链，不需要未来行情
     cal = open_dates(start, _shift(end, 150))
     if not cal:
@@ -137,7 +172,7 @@ def run(targets: List[str], start: str, end: str, db: Optional[str] = None,
             tg = {"%dd" % h: cal[i + h] for h in HORIZONS}
             ch = _chain(t, d)
             sp = _spot(t, d)
-            if ch is None or sp is None or len(ch) < 40:
+            if ch is None or sp is None or len(ch) < min_legs:
                 continue
             try:
                 res = compute_tail_metrics(ch, sp, d, tg)
@@ -150,6 +185,8 @@ def run(targets: List[str], start: str, end: str, db: Optional[str] = None,
         print("  %s 完成，用时 %.1fs，累计 %d 行" % (t, time.time() - t0, len(rows)))
     if rows:
         n = upsert_metrics(rows, db)
+        if cfg:
+            put_config(cfg, db)   # 口径参数快照，回算时能对上当时用的哪套
         print("✅ 入库 %d 行 → %s" % (n, db or "默认库"))
         return pd.DataFrame(rows)
     print("没有可写入的数据")
@@ -163,6 +200,7 @@ def _parse(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--end", default=None, help="YYYYMMDD，默认最新交易日")
     p.add_argument("--days", type=int, default=3, help="增量回看交易日数")
     p.add_argument("--db", default=None, help="自定义 SQLite 路径")
+    p.add_argument("--config", default=None, help="口径配置文件，默认 config/tail_prob.json")
     p.add_argument("--latest", action="store_true", help="只打印库内最新读数")
     ps = p.parse_args(argv)
     today = _dt.date.today().strftime("%Y%m%d")
@@ -175,9 +213,12 @@ def _parse(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[List[str]] = None) -> int:
     ps = _parse(argv)
+    cfg = load_config(ps.config)
+    apply_config(cfg)
+    db = _resolve_db(cfg, ps.db)
     if ps.latest:
         for t in ps.targets:
-            df = latest(t, ps.db)
+            df = latest(t, db)
             if df.empty:
                 print("%s：库内无数据" % t)
                 continue
@@ -186,7 +227,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print("  %2d日：跌>5%% %.1f%%｜跌>3σ %.1f%%｜涨>5%% %.1f%%"
                       % (r.horizon, r.p5 * 100, r.p3sig * 100, r.u5 * 100))
         return 0
-    run(ps.targets, ps.start, ps.end, db=ps.db)
+    run(ps.targets, ps.start, ps.end, db=ps.db, cfg=cfg)
     return 0
 
 

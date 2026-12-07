@@ -34,6 +34,26 @@ tail_metrics(
 - 只存指标，不存原始链（每标的每日约 800 行，体积大，留在 outputs 缓存）。
 - 同一天重复跑是 upsert，不产生重复行。
 
+### 口径配置：`config/tail_prob.json`
+
+窗口、门槛、标的、最小档位数、回看天数、库路径都写在配置文件里，不再散在代码：
+
+```json
+{
+  "db": "outputs/cn/tail_prob.db",
+  "horizons": [5, 20],
+  "metrics": {"down_pct": [0.05, 0.10], "up_pct": [0.05, 0.10], "sigma_k": 3.0},
+  "risk_free_rate": 0.015,
+  "min_legs": 40,
+  "lookback_days": 3,
+  "targets": {"300ETF": {"exchange": "SSE", "opt_code": "OP510300.SH",
+                         "underlying": "510300.SH", "kind": "fund"}}
+}
+```
+
+每次入库会把配置快照写进库里的 `tail_config` 表（key/value + updated_at），
+回算时能确认当时用的是哪套参数；改口径只改文件，历史数据不重算。
+
 ## 三、日更
 
 ```bash
