@@ -54,6 +54,22 @@ tail_metrics(
 每次入库会把配置快照写进库里的 `tail_config` 表（key/value + updated_at），
 回算时能确认当时用的是哪套参数；改口径只改文件，历史数据不重算。
 
+### 历史基线：`params/tail_prob_history_<target>.pkl`
+
+历史序列当**参数**存，不用 CSV：
+
+- 冻结基线随代码进仓库：`params/tail_prob_history_300ETF.pkl`（约 350 KB，1685 行，含 5/20 日全部字段）；
+- 每日新增只进 SQLite（`tail_metrics`），不改基线；
+- 读取时 `merged_series()` 先读基线、再读库，**同日期以库为准**（库更新更晚）；
+- 需要重切基线时：
+
+```bash
+python cli.py tail-prob --targets 300ETF --export-pkl params/tail_prob_history_300ETF.pkl
+```
+
+pickle 里是 `{version, target, created_at, rows, columns, df}`，dtype 原样保留，
+不经过 Excel、不会被误改；CSV 只作临时调试，不作为中间产物落库。
+
 ## 三、日更
 
 ```bash

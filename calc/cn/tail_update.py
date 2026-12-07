@@ -33,6 +33,7 @@ import hub_option_api as hub  # noqa: E402
 from calc.cn.tail_prob import compute_tail_metrics  # noqa: E402
 from calc.cn.tail_store import (HORIZONS, latest, put_config,  # noqa: E402
                                 upsert_metrics)
+from calc.cn.tail_history import merged_series, save_history  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CONFIG_PATH = os.path.join(ROOT, "config", "tail_prob.json")
@@ -201,6 +202,7 @@ def _parse(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--days", type=int, default=3, help="增量回看交易日数")
     p.add_argument("--db", default=None, help="自定义 SQLite 路径")
     p.add_argument("--config", default=None, help="口径配置文件，默认 config/tail_prob.json")
+    p.add_argument("--export-pkl", default=None, help="把序列导出为 pickle 历史基线")
     p.add_argument("--latest", action="store_true", help="只打印库内最新读数")
     ps = p.parse_args(argv)
     today = _dt.date.today().strftime("%Y%m%d")
@@ -216,6 +218,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     cfg = load_config(ps.config)
     apply_config(cfg)
     db = _resolve_db(cfg, ps.db)
+    if ps.export_pkl:
+        if len(ps.targets) != 1:
+            print("❌ --export-pkl 一次只导一个标的")
+            return 2
+        t = ps.targets[0]
+        df = merged_series(t, db=db)
+        if df.empty:
+            print("❌ 无数据可导出（库与基线都为空）")
+            return 1
+        save_history(df, t, path=ps.export_pkl,
+                     note="history baseline；口径见 config/tail_prob.json")
+        print("✅ 导出 %d 行 → %s" % (len(df), ps.export_pkl))
+        return 0
     if ps.latest:
         for t in ps.targets:
             df = latest(t, db)
