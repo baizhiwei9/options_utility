@@ -48,6 +48,7 @@ COMMANDS = {
     'gex':             ('gex', 'GEX 与 Gamma Flip', 'A股计算'),
     'iv-term':         ('iv_term', '波动率期限结构', 'A股计算'),
     'rnd':             ('rnd', '风险中性密度', 'A股计算'),
+    'tail-prob':       ('calc.cn.tail_update', '期权隐含上下行概率：5/20日增量入库/最新读数', 'A股计算'),
     'ev':              ('ev', '期望收益', 'A股计算'),
     'ev-io':           ('ev_io', 'IO 分月 EV', 'A股计算'),
     'ev-skew':         ('ev_skew', '偏度视角 EV', 'A股计算'),

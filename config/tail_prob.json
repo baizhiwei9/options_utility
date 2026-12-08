@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "comment": "期权隐含上下行概率的口径参数。改这里即改产品口径；历史数据在 SQLite（tail_metrics），本文件与其快照（tail_config 表）共同构成可复算参数。",
+  "db": "outputs/cn/tail_prob.db",
+  "horizons": [5, 20],
+  "metrics": {
+    "down_pct": [0.05, 0.10],
+    "up_pct": [0.05, 0.10],
+    "sigma_k": 3.0
+  },
+  "risk_free_rate": 0.015,
+  "min_legs": 40,
+  "lookback_days": 3,
+  "history_start": "20191223",
+  "targets": {
+    "300ETF":   {"exchange": "SSE",  "opt_code": "OP510300.SH", "underlying": "510300.SH", "kind": "fund"},
+    "500ETF":   {"exchange": "SSE",  "opt_code": "OP510500.SH", "underlying": "510500.SH", "kind": "fund"},
+    "创业板ETF": {"exchange": "SZSE", "opt_code": "OP159915.SZ", "underlying": "159915.SZ", "kind": "fund"},
+    "科创50ETF": {"exchange": "SSE",  "opt_code": "OP588000.SH", "underlying": "588000.SH", "kind": "fund"},
+    "沪深300":   {"exchange": "CFFEX", "opt_code": "OP000300.SH", "underlying": "000300.SH", "kind": "index"},
+    "中证1000":  {"exchange": "CFFEX", "opt_code": "OP000852.SH", "underlying": "000852.SH", "kind": "index"}
+  }
+}
