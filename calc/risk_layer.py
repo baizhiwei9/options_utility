@@ -244,31 +244,12 @@ def atm_iv(month, spot):
 
 
 def _interp_iv_from_pts(pts, target_dte):
-    """对方差(IV^2)在 1/dte 上做线性插值；目标落在区间外时用最近两月线性外推，
-    不再被 np.interp 错误钳到远端合约。"""
-    pts = sorted(((d, iv) for d, iv in pts if iv and d > 0), key=lambda p: p[0])
-    if not pts:
-        return None
-    if len(pts) == 1:
-        var = pts[0][1] ** 2
-        return math.sqrt(max(var, 1e-8))
-    # 转到 (x=1/d, y=IV^2)，dte 升序 => x 降序；统一按 x 升序排
-    xy = sorted(((1.0 / d, iv * iv) for d, iv in pts), key=lambda p: p[0])
-    xs = [p[0] for p in xy]
-    ys = [p[1] for p in xy]
-    x0 = 1.0 / target_dte
+    """对方差(IV^2)在 1/dte 上线性插值/外推。
 
-    if x0 <= xs[0]:  # 目标dte >= 最远月：用最远两月外推
-        x1, x2, y1, y2 = xs[0], xs[1], ys[0], ys[1]
-        var = y1 + (y2 - y1) * (x0 - x1) / (x2 - x1)
-    elif x0 >= xs[-1]:  # 目标dte <= 最近月（30天早于近月常见）：用最近两月外推
-        x1, x2, y1, y2 = xs[-2], xs[-1], ys[-2], ys[-1]
-        var = y1 + (y2 - y1) * (x0 - x1) / (x2 - x1)
-    else:
-        var = float(np.interp(x0, xs, ys))
-    return math.sqrt(max(var, 1e-8))
-
-
+    2026-12-10：实现已收进 `calc/cn/pcr_skew.py`，本函数只转调。
+    """
+    from calc.cn.pcr_skew import _interp_iv_from_pts as _impl
+    return _impl(pts, target_dte)
 def _near_atm_variance(month, spot, band=0.05):
     """平值±band内 call+put 的OI加权平均方差(年化)。直接用交易所官方IV(或MO反解IV)，
     不再用q=0模型重新定价(ETF官方IV含股息，重定价会系统性低估)；用OI加权+多档平均
@@ -350,28 +331,24 @@ def mo_quarter_iv(months, spot):
 
 
 def calc_pcr(months):
-    """主力+次月合并的成交/持仓PCR；成交量全0时量PCR=None(MO常见)"""
-    use = months[:2]
-    cv = sum(c['vol'] for m in use for c in m['calls'])
-    pv = sum(p['vol'] for m in use for p in m['puts'])
-    co = sum(c['oi'] for m in use for c in m['calls'])
-    po = sum(p['oi'] for m in use for p in m['puts'])
-    return (round(pv / cv, 3) if cv > 0 else None,
-            round(po / co, 3) if co > 0 else None)
+    """主力+次月合并的成交/持仓PCR；成交量全0时量PCR=None(MO常见)。
+
+    2026-12-10：实现已收进 `calc/cn/pcr_skew.py::pcr_from_months`（B3），本函数只转调。
+    """
+    from calc.cn.pcr_skew import pcr_from_months
+    return pcr_from_months(months, n=2, digits=3)
 
 
 # ============================================================
 # 0.1Δ 偏度（PutIV - CallIV，近月DTE>20）+ 近月持仓PCR —— 2026-10-25 新增偏度预警轨
 # ============================================================
-# 【冗余收敛】10Δ 偏度（skew10/_iv_at_delta）：data_hub 仅提供 25Δ
-# （calc_25d_risk_reversal），10Δ 未扩库，此处保留自写实现（delta-space 取腿，
-# 与库的 delta_to_strike 反解路径不同）。near_month_oi_pcr 见下方标注。
-SKEW_DELTA = 0.10        # 目标|delta|
-SKEW_MIN_DTE = 20        # 只用剩余天数严格>20天的期权
-SKEW_DELTA_TOL = 0.05    # 无相邻档位插值时，最近档|delta|偏差上限（收紧，避免选到深虚值腿）
-SKEW_DELTA_GAP = 0.12    # 相邻夹档的最大|delta|跨度，超过视为缺口不插值
-SKEW_MNY_LO = 0.70       # 10Δ翼部腿货币性下限（低于此多为结算价≈0的深虚值，反解IV失真）
-SKEW_MNY_HI = 1.30       # 10Δ翼部腿货币性上限
+# 【冗余收敛 2026-12-10】10Δ/25Δ/BKM/PCR 的公式与阈值真源统一到
+# `calc/cn/pcr_skew.py`（A3/A6/B3/B4）；本模块只保留同名转调壳，常量从真源导入，
+# 不再本地复制一份，避免改一处忘一处。
+from calc.cn.pcr_skew import (  # noqa: E402
+    SKEW_DELTA, SKEW_MIN_DTE, SKEW_DELTA_TOL, SKEW_DELTA_GAP,
+    SKEW_MNY_LO, SKEW_MNY_HI,
+)
 
 
 def _near_month_gt_dte(months, min_dte=SKEW_MIN_DTE):
@@ -383,118 +360,42 @@ def _near_month_gt_dte(months, min_dte=SKEW_MIN_DTE):
 
 
 def _iv_at_delta(contracts, target_delta, opt_type, spot=None):
-    """在同一到期月内取 |delta|=target_delta 处IV（百分数）。
-    target_delta：call传+0.10，put传-0.10。
-    用相邻两档在 delta 空间线性插值；无夹档时取最近档（偏差≤SKEW_DELTA_TOL）。
-    护栏：翼部10Δ腿的货币性必在[SKEW_MNY_LO,SKEW_MNY_HI]内，剔除深虚值
-    （结算价≈0导致BS反解IV畸高，如mny<0.7的put可能反解出100%+的假IV）。"""
-    pts = []
-    for c in contracts:
-        iv = c.get('iv')
-        d = c.get('delta')
-        if not iv or d is None:
-            continue
-        if spot:
-            K = c.get('K')
-            if K:
-                mny = K / spot
-                if not (SKEW_MNY_LO <= mny <= SKEW_MNY_HI):
-                    continue
-        if opt_type == 'call' and not (0 < d < 0.5):
-            continue
-        if opt_type == 'put' and not (-0.5 < d < 0):
-            continue
-        pts.append((float(d), float(iv)))
-    if not pts:
-        return None
-    pts.sort(key=lambda x: x[0])
-    lo = [p for p in pts if (p[0] - target_delta) <= 1e-12]
-    hi = [p for p in pts if (p[0] - target_delta) >= -1e-12]
-    if lo and hi:
-        a, b = lo[-1], hi[0]
-        if a is b:
-            ivv = a[1]
-        elif abs(b[0] - a[0]) > SKEW_DELTA_GAP:
-            # 夹档跨度过大（delta链有缺口），插值不可信，回退最近档
-            near = min((a, b), key=lambda p: abs(p[0] - target_delta))
-            if abs(near[0] - target_delta) > SKEW_DELTA_TOL:
-                return None
-            ivv = near[1]
-        else:
-            w = (target_delta - a[0]) / (b[0] - a[0])
-            ivv = a[1] + w * (b[1] - a[1])
-    else:
-        near = min(pts, key=lambda p: abs(p[0] - target_delta))
-        if abs(near[0] - target_delta) > SKEW_DELTA_TOL:
-            return None
-        ivv = near[1]
-    return round(ivv * 100, 2)
+    """同一到期月内取 |delta|=target_delta 处 IV（百分数），含货币性护栏。
+
+    2026-12-10：实现已收进 `calc/cn/pcr_skew.py::_iv_at_delta`（A3），本函数只转调。
+    """
+    from calc.cn.pcr_skew import _iv_at_delta as _impl
+    return _impl(contracts, target_delta, opt_type, spot)
 
 
 def skew10(months, spot=None):
     """0.1Δ偏度(百分点) = IV(Put@-0.1Δ) - IV(Call@+0.1Δ)，近月DTE>20。
-    返回 (skew_pct|None, info_dict)。正=左偏/看跌保护更贵。"""
-    m = _near_month_gt_dte(months)
-    if m is None:
-        return None, None
-    civ = _iv_at_delta(m['calls'], SKEW_DELTA, 'call', spot)
-    piv = _iv_at_delta(m['puts'], -SKEW_DELTA, 'put', spot)
-    if civ is None or piv is None:
-        return None, {'dte': m['dte'], 'expire': m['expire']}
-    return round(piv - civ, 2), {'dte': m['dte'], 'expire': m['expire'],
-                                 'call_iv': civ, 'put_iv': piv}
 
-
+    2026-12-10：实现已收进 `calc/cn/pcr_skew.py::skew_10d_months`（A3），本函数只转调。
+    返回 (skew_pct|None, info_dict)。正=左偏/看跌保护更贵。
+    """
+    from calc.cn.pcr_skew import skew_10d_months
+    return skew_10d_months(months, spot)
 def near_month_oi_pcr(months, min_dte=SKEW_MIN_DTE):
     """近月(DTE严格>min_dte)持仓量PCR = sum(Put OI)/sum(Call OI)。
 
-    2026-11-18 收敛：选月仍用本模块 _near_month_gt_dte（DTE 严格>min_dte），
-    传 nearest_month_only=False 不让库按 T 列自己选月；统一入口走
-    data_hub.calc_pcr_from_df。库内 round(4) 与本函数 round(3) 冲突
-    ——round(4)→round(3) 双重取整会漂移（实测 ~5% 取值 3 位小数差 0.001），
-    故最终数值用原始 OI 求和 round(3) 保持对外不变，库只作有效性与口径校验。
+    2026-12-10：实现已收进 `calc/cn/pcr_skew.py::near_month_oi_pcr`（B4），本函数只转调。
+    2026-11-18 口径不变：原始 OI 求和后 round(3)，不传 nearest_month_only。
     """
-    import pandas as pd
-    from data_hub.option_metrics import calc_pcr_from_df
-
-    m = _near_month_gt_dte(months, min_dte)
-    if m is None:
-        return None, None
-    df = pd.DataFrame(
-        [{'call_put': 'C', 'oi': c['oi']} for c in m['calls']] +
-        [{'call_put': 'P', 'oi': p['oi']} for p in m['puts']]
-    )
-    res = calc_pcr_from_df(df, nearest_month_only=False)
-    if not res or 'oi_pcr' not in res:
-        return None, m['dte']
-    call_oi = float(df.loc[df['call_put'] == 'C', 'oi'].sum())
-    put_oi = float(df.loc[df['call_put'] == 'P', 'oi'].sum())
-    return round(put_oi / call_oi, 3), m['dte']
+    from calc.cn.pcr_skew import near_month_oi_pcr as _impl
+    return _impl(months, min_dte)
 
 
 # ============================================================
 # BKM 风险中性偏度 → 近似SKEW指数（已验证：左偏>100/对称≈100/右偏<100）
 # ============================================================
 def _iv_smile_at_dte(months, spot, target_dte):
-    all_k = set()
-    for m in months:
-        all_k.update(c['K'] for c in m['calls'] if c['iv'])
-        all_k.update(p['K'] for p in m['puts'] if p['iv'])
-    smile = {}
-    for K in all_k:
-        cpts, ppts = [], []
-        for m in months:
-            civ = next((c['iv'] for c in m['calls'] if c['K'] == K and c['iv']), None)
-            piv = next((p['iv'] for p in m['puts'] if p['K'] == K and p['iv']), None)
-            if civ:
-                cpts.append((m['dte'], civ))
-            if piv:
-                ppts.append((m['dte'], piv))
-        vals = [v for v in (_interp_iv_from_pts(cpts, target_dte),
-                            _interp_iv_from_pts(ppts, target_dte)) if v]
-        if vals:
-            smile[K] = sum(vals) / len(vals)
-    return smile
+    """各档 IV 插值到目标 DTE 的微笑。
+
+    2026-12-10：实现已收进 `calc/cn/pcr_skew.py::_iv_smile_at_dte`（A6），本函数只转调。
+    """
+    from calc.cn.pcr_skew import _iv_smile_at_dte as _impl
+    return _impl(months, spot, target_dte)
 
 
 # BKM 积分的最少 OTM 档位 / 带宽。
@@ -502,10 +403,7 @@ def _iv_smile_at_dte(months, spot, target_dte):
 # **严格口径（默认）**：死区间 0.85S~1.15S、最少 8 档 OTM。不够就返回 None（NA），
 #   不插值、不放宽、不换档 —— 大佬 2026-11-17 定：
 #   「偏度是用按照严格的来偏度来做的，不要偷懒」。
-# **非严格（strict=False，仅保留能力，不作默认）**：档位不够就逐级放宽区间
-#   （0.85→0.80→0.75→0.70）、档位阈值下调（8→7→6→5）。这是 2026-11-16 为补低价
-#   标的 NA 临时加的口径（科创50ETF 2025-08 价格 1.09 元、行权价间距 0.05≈4.6%），
-#   拿它当默认会把偏度积分区间拉宽到 0.70S~1.30S，与 BKM 原设定不符。
+# **非严格（strict=False，仅保留能力，不作默认）**：档位不够就逐级放宽区间。
 BKM_MIN_LEGS = 8
 BKM_BANDS = (0.15, 0.20, 0.25, 0.30)     # 相对现价的上下带宽
 BKM_MIN_LEGS_BY_BAND = (8, 7, 6, 5)
@@ -515,108 +413,14 @@ BKM_STRICT_MIN_LEGS = 8                  # 严格口径：至少 8 档 OTM
 
 def bkm_skew_index(months, spot, target_dte=TARGET_DTE, strict=True,
                    band=None, min_legs=None):
-    """BKM(2003) 风险中性偏度 → 近似 SKEW 指数（100 − 10×skew）。
+    """BKM(2003) 风险中性偏度 → 近似 SKEW 指数（100 − 10×skew）（A6）。
 
-    Args:
-        months:      risk_layer.prepare_chain / DataHub contracts_to_rl_months 的结构
-        spot:        标的现价
-        target_dte:  目标剩余到期（日历日），smile 会插值到这一天
-        strict:      **默认 True = 严格口径**：带宽固定 0.85S~1.15S、最少 8 档 OTM，
-                     不满足直接返回 (None, 原因)，**不放宽、不插值补数**。
-                     False = 自适应放宽（历史口径，仅为兼容保留）。
-        band:        覆盖带宽（相对现价，0.15 = 0.85S~1.15S）
-        min_legs:    覆盖最少 OTM 档位数
-
-    Returns:
-        (skew_index|None, reason|None)
+    2026-12-10：实现已收进 `calc/cn/pcr_skew.py::bkm_skew_index`，本函数只转调，
+    签名与 (skew_index|None, reason|None) 返回结构不变。严格口径规则见 pcr_skew。
     """
-    T = target_dte / 365.0
-    smile = _iv_smile_at_dte(months, spot, target_dte)
-    if len(smile) < 5:
-        return None, '行权价样本不足'
-    strikes = sorted(smile.keys())
-    er = math.exp(RISK_FREE * T)
-
-    def otm_price(K):
-        iv = smile.get(K)
-        if not iv:
-            return None
-        return bs_put(spot, K, T, RISK_FREE, iv) if K < spot else bs_call(spot, K, T, RISK_FREE, iv)
-
-    def kernels(K):
-        lnk = math.log(K / spot)
-        v = 2 * (1 - lnk) / K ** 2
-        w = (6 * lnk - 3 * lnk ** 2) / K ** 2
-        x = (12 * lnk ** 2 - 4 * lnk ** 3) / K ** 2
-        return v, w, x
-
-    # 数据质量过滤：按带宽取 OTM 档位（剔除深度虚值脏IV）。
-    # strict=True 只试一档（0.85S~1.15S / ≥8 档），不满足即 NA；
-    # strict=False 才逐级放宽（band 列表依次尝试）。
-    if strict:
-        _bands = ((BKM_STRICT_BAND if band is None else float(band),
-                   BKM_STRICT_MIN_LEGS if min_legs is None else int(min_legs)),)
-    elif band is not None or min_legs is not None:
-        _bands = ((BKM_BANDS[0] if band is None else float(band),
-                   BKM_MIN_LEGS_BY_BAND[0] if min_legs is None else int(min_legs)),)
-    else:
-        _bands = tuple(zip(BKM_BANDS, BKM_MIN_LEGS_BY_BAND))
-    atm0 = smile.get(min(strikes, key=lambda k: abs(k - spot)))
-    otm = []
-    used_band = None
-    need_legs = 5
-    for _band, _need in _bands:
-        band, min_legs = _band, _need
-        need_legs = min_legs
-        K_LO, K_HI = spot * (1 - band), spot * (1 + band)
-        raw = [(K, smile[K]) for K in strikes if K_LO <= K <= K_HI and smile[K]]
-        cleaned = []
-        for i, (K, iv) in enumerate(raw):
-            if atm0 and iv - atm0 > 0.30:
-                continue
-            neigh = [raw[j][1] for j in (i - 1, i + 1) if 0 <= j < len(raw)]
-            if neigh and iv - sum(neigh) / len(neigh) > 0.20:
-                continue
-            cleaned.append(K)
-        otm = []
-        for K in cleaned:
-            p = otm_price(K)
-            if p is None or p <= 0:
-                continue
-            v, w, x = kernels(K)
-            otm.append((K, v * p, w * p, x * p))
-        if len(otm) >= min_legs:
-            used_band = band
-            break
-    if len(otm) < need_legs:
-        return None, ('有效OTM合约不足（严格口径需≥%d档@±%.0f%%，实得%d档）'
-                      % (need_legs, (used_band or band) * 100, len(otm))
-                      if strict else '有效OTM合约不足')
-
-    V = W = X = 0.0
-    for i, (K, vt, wt, xt) in enumerate(otm):
-        if i == 0:
-            dK = (otm[1][0] - K) if len(otm) > 1 else 0
-        elif i == len(otm) - 1:
-            dK = K - otm[i - 1][0]
-        else:
-            dK = (otm[i + 1][0] - otm[i - 1][0]) / 2.0
-        V += vt * dK
-        W += wt * dK
-        X += xt * dK
-
-    mu = er - 1 - er * (V / 2.0 + W / 6.0 + X / 24.0)
-    var = er * V - mu ** 2
-    if var <= 0:
-        return None, '方差非正'
-    third = er * W - 3 * mu * er * V + 2 * mu ** 3
-    rn_skew = third / var ** 1.5
-    return round(100.0 - 10.0 * rn_skew, 1), None
-
-
-# ============================================================
-# GEX代理：逐档OI×Γ加总（标准化强度，禁绝对值）+ Gamma Flip线
-# ============================================================
+    from calc.cn.pcr_skew import bkm_skew_index as _impl
+    return _impl(months, spot, target_dte=target_dte, strict=strict,
+                 band=band, min_legs=min_legs)
 def gex_proxy(gex_name, spot, mult, kind, levels=None):
     """完全复用午盘/收盘期权任务的GEX：连数据管道(option_data_fetcher五级降级)带引擎
     (gex_monitor.calc_gex_full, Black-76 gamma、call+/put-、oi×γ×mult×F²×0.01、多到期月

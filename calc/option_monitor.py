@@ -1139,23 +1139,17 @@ def calc_skew(contracts, spot_price, trade_date, r=0.03):
     nearest_expire = _sk['expiry']
     dte = _sk['dte']
 
-    # CBOE SKEW —— 自造口径（以 100 为中轴），与 data_hub
-    # calc_cboe_skew_directional 完全一致：100 + 30 × (put25 − atm) / atm
-    # 注意：这不是标准 CBOE SKEW 指数，是本系统为配合 120/105/95/80 方向阈值
-    # 自建的刻度（标准口径恒 >100 且大量被钳在 150，无法区分强弱）。
-    cboe_skew = 100 + 30 * (put_25d_iv - atm_iv) / atm_iv if atm_iv > 0.01 else 100.0
+    # CBOE SKEW —— 决策刻度（A5，唯一实现在 calc/cn/pcr_skew.py）
+    # 100 + 30 × (put25 − atm) / atm，配套 120/105/95/80 方向阈值。
+    # 注意：这不是标准 CBOE SKEW 指数，也不是落库冻结的 A4 比率口径。
+    from calc.cn.pcr_skew import cboe_skew_directional, pcr_from_chain
+    cboe_skew = cboe_skew_directional(atm_iv, put_25d_iv)
 
-    # PCR（全链口径，不受选月影响）
-    total_call_vol = sum(c['volume'] for c in calls)
-    total_put_vol = sum(p['volume'] for p in puts)
-    total_call_oi = sum(c['oi'] for c in calls)
-    total_put_oi = sum(p['oi'] for p in puts)
-    total_call_amt = sum(c['amount'] for c in calls)
-    total_put_amt = sum(p['amount'] for p in puts)
-
-    vol_pcr = total_put_vol / total_call_vol if total_call_vol > 0 else 0
-    oi_pcr = total_put_oi / total_call_oi if total_call_oi > 0 else 0
-    amt_pcr = total_put_amt / total_call_amt if total_call_amt > 0 else 0
+    # PCR（全链口径，不受选月影响；B2 唯一实现）
+    _pcr = pcr_from_chain(contracts)
+    vol_pcr = _pcr['vol_pcr']
+    oi_pcr = _pcr['oi_pcr']
+    amt_pcr = _pcr['amt_pcr']
 
     # 支撑/压力
     call_max_oi = max(calls, key=lambda x: x['oi']) if calls else None

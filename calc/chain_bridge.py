@@ -106,32 +106,12 @@ def build_series(rows):
 
 
 def finalize_pcr(raw_pcr):
-    """{date: {call_oi, put_oi, near_c, near_p}} → 上游 payload 结构。"""
-    out = {}
-    for td, agg in raw_pcr.items():
-        call_oi, put_oi = agg['call_oi'], agg['put_oi']
-        if call_oi <= 0:
-            continue
-        pcr = round(float(put_oi) / float(call_oi), 6)
-        expiries = sorted(set(agg['near_c']) | set(agg['near_p']))
-        near_expiry = expiries[0] if expiries else None
-        if near_expiry:
-            near_call = agg['near_c'].get(near_expiry, 0)
-            near_put = agg['near_p'].get(near_expiry, 0)
-            near_pcr = round(float(near_put) / float(near_call), 6) if near_call > 0 else pcr
-        else:
-            near_pcr = pcr
-        out[td] = {
-            'pcr': pcr,
-            'near_pcr': near_pcr,
-            'call_oi': int(call_oi),
-            'put_oi': int(put_oi),
-            'total_oi': int(call_oi + put_oi),
-            'near_expiry': near_expiry,
-        }
-    return out
+    """{date: {call_oi, put_oi, near_c, near_p}} → 上游 payload 结构。
 
-
+    2026-12-10：实现已收进 `calc/cn/pcr_skew.py::pcr_payload`（B6），本函数只转调。
+    """
+    from calc.cn.pcr_skew import pcr_payload
+    return pcr_payload(raw_pcr)
 def bridge(db_path, targets=None, series=('oi', 'vol', 'pcr'), dry_run=False, verbose=True):
     rows = load_chain(db_path)
     if targets:

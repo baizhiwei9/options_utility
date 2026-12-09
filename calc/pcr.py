@@ -43,22 +43,15 @@ _OPT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 # ============================================================
-# PCR 计算内核（2026-11-17 统一口径）
-#   data_hub/core/option_metrics.py::calc_pcr_from_df 是官方声明的
-#   "全系统PCR计算统一使用此函数，确保口径一致"。
-#   本文件只保留业务侧逻辑：ETF/合约筛选、剔除当月、5日平滑，
-#   不再自写 put/call 求和相除。
+# PCR 计算内核（2026-12-10 收敛到本库）
+#   比值口径唯一实现在 `calc/cn/pcr_skew.py::pcr_from_df`（B1）；
+#   本文件只保留业务侧逻辑：ETF/合约筛选、剔除当月、5日平滑，不再自写求和相除，
+#   也不再反向 import data_hub（取数→DataHub，计算→本库）。
 # ============================================================
-try:
-    _DH_ROOT = '/Coze/Drive/dataHub_三级体系'
-    if not os.path.isdir(_DH_ROOT):
-        _alt = '/opt/coze/.fuse_drive/dataHub_三级体系'
-        if os.path.isdir(_alt):
-            _DH_ROOT = _alt
-    from data_hub.core.option_metrics import calc_pcr_from_df as _calc_pcr_from_df
-except Exception as _e:  # noqa
-    _calc_pcr_from_df = None
-    print(f"  [WARN] 导入 data_hub.calc_pcr_from_df 失败，PCR 比值回退本地相除: {_e}")
+def _calc_pcr_from_df(df, **kw):
+    """PCR 比值统一入口（唯一实现见 calc/cn/pcr_skew.py::pcr_from_df）。"""
+    from calc.cn.pcr_skew import pcr_from_df as _impl
+    return _impl(df, **kw)
 
 # ============ 路径配置 ============
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -746,8 +739,8 @@ def pcr_from_df(df, nearest_month_only=True, min_dte_days=3,
                 trade_date=None, vol_col=None, oi_col=None):
     """从期权链 DataFrame 算 PCR（成交量 / 持仓量），不取数。
 
-    列名认 tushare/DataHub 风格（call_put / exercise_price / maturity_date / vol / oi）
-    或通用风格（option_type / strike / expiry / volume / oi），见 calc/dfinput.py。
+    2026-12-10：实现已收进 `calc/cn/pcr_skew.py::pcr_from_df`（B1），本函数只转调；
+    口径（round 4、最近月、dte 兜底）与历史完全一致，不再依赖 data_hub。
 
     Args:
         df: 期权链 DataFrame。
@@ -760,58 +753,10 @@ def pcr_from_df(df, nearest_month_only=True, min_dte_days=3,
         dict: {'vol_pcr', 'oi_pcr', 'expiry', 'n_contracts', 'trade_date'}
               数据不足返回 None。
     """
-    try:
-        from .dfinput import standardize_chain_df
-    except ImportError:                      # 以脚本 / 顶层模块方式运行
-        from dfinput import standardize_chain_df
-
-    import datetime as _dt
-
-    std = standardize_chain_df(df)
-    if std.empty:
-        return None
-
-    if vol_col and vol_col in df.columns:
-        std["volume"] = df[vol_col].values
-    if oi_col and oi_col in df.columns:
-        std["oi"] = df[oi_col].values
-
-    ref = _dt.datetime.strptime(trade_date, "%Y%m%d").date() if trade_date else _dt.date.today()
-    std["_dte"] = [
-        max((_dt.datetime.strptime(e, "%Y%m%d").date() - ref).days, 0) for e in std["expiry"]
-    ]
-
-    expiry_used = None
-    if nearest_month_only:
-        pool = std[std["_dte"] >= min_dte_days]
-        if len(pool) < 4:
-            pool = std[std["_dte"] >= max(min_dte_days - 1, 0)]
-        if len(pool) >= 4:
-            expiry_used = pool["_dte"].min()
-            pool = pool[pool["_dte"] == expiry_used]
-            std = pool
-
-    calls = std[std["opt_type"] == "C"]
-    puts = std[std["opt_type"] == "P"]
-
-    out = {"expiry": None if expiry_used is None
-           else std.loc[std["_dte"] == expiry_used, "expiry"].iloc[0],
-           "n_contracts": int(len(std)),
-           "trade_date": ref.strftime("%Y%m%d")}
-
-    call_vol, put_vol = float(calls["volume"].sum(skipna=True)), float(puts["volume"].sum(skipna=True))
-    if call_vol > 0:
-        out["vol_pcr"] = round(put_vol / call_vol, 4)
-    call_oi, put_oi = float(calls["oi"].sum(skipna=True)), float(puts["oi"].sum(skipna=True))
-    if call_oi > 0:
-        out["oi_pcr"] = round(put_oi / call_oi, 4)
-
-    return out if ("vol_pcr" in out or "oi_pcr" in out) else None
-
-
-# ================================================================
-# 公开接口
-# ================================================================
+    from calc.cn.pcr_skew import pcr_from_df as _impl
+    return _impl(df, nearest_month_only=nearest_month_only,
+                 min_dte_days=min_dte_days, trade_date=trade_date,
+                 vol_col=vol_col, oi_col=oi_col)
 def get_index_pcr(index_name, trading_date, smooth_days=5, min_days=3,
                   exclude_current_month=False, exclude_dte_max=5):
     """获取指定指数的PCR（成交量PCR）
