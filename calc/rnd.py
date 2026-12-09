@@ -345,23 +345,11 @@ def compute_probs(K_grid, density, S, upper, lower):
 def compute_skew(sigma_func, S, T_years, r):
     """
     偏度代理: 25Δ Risk Reversal = σ(25Δ put) - σ(25Δ call)
+
+    2026-12-10：实现已收进 `calc/cn/pcr_skew.py::rnd_skew`（A7），本函数只转调。
     """
-    if sigma_func is None:
-        return 0.0
-    try:
-        K_pc = delta_to_strike(S, T_years, r, sigma_func(np.array([S]))[0],
-                                0.25, is_put=False)
-        K_pp = delta_to_strike(S, T_years, r, sigma_func(np.array([S]))[0],
-                                0.25, is_put=True)
-        iv_c = float(sigma_func(np.array([K_pc]))[0])
-        iv_p = float(sigma_func(np.array([K_pp]))[0])
-        return (iv_p - iv_c) * 100  # 百分点
-    except Exception:
-        return 0.0
-
-
-# ============ 图表 ============
-
+    from calc.cn.pcr_skew import rnd_skew
+    return rnd_skew(sigma_func, S, T_years, r)
 def make_chart(results, date_str, strike_pct, position_codes=None, position_data=None):
     """生成概率密度图 (深色金融主题)，可选在末尾追加「期权仓位」子图格
 

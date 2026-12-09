@@ -30,14 +30,25 @@ A 股主体计算仍在 `calc/option_monitor.py`、`calc/gex.py`、`calc/risk_la
 
   skew_unified.py  25Δ Risk Reversal **统一口径**（全库唯一入口，2026-11-12 新增）
                    选月：dte≥10 优先主力次月，避开临到期；符号：rr = put25 − call25；
-                   单位：小数。算法真源在 data_hub.option_metrics.calc_25d_risk_reversal，
-                   本模块只做 dict → OptionContract 适配。
+                   单位：小数。算法实现 2026-12-10 起收进 `pcr_skew.py`（A1），
+                   本模块只做 dict → OptionContract 适配 + 转调。
                    `option_monitor.calc_skew` / `calc_risk_reversal` 已全部改调它，
                    同一标的不会再出现两套偏度。
 
+  pcr_skew.py      **PCR 与偏度的唯一口径层**（2026-12-10 新增）
+                   偏度分区：A1 rr_25d（境内主导）/ A2 skew_dual_delta（10Δ·25Δ delta 空间）/
+                   A3 skew_10d_months（近月 10Δ 预警轨）/ A4 cboe_skew_frozen（落库冻结，
+                   禁用于方向）/ A5 cboe_skew_directional（决策刻度，100 中轴）/
+                   A6 bkm_skew_index（BKM 矩）/ A7 rnd_skew（曲面 25Δ）。
+                   PCR 分区：B1 pcr_from_df（正式入口）/ B2 pcr_from_chain（全链三分）/
+                   B3 pcr_from_months / B4 near_month_oi_pcr / B5 pcr_from_expiry /
+                   B6 pcr_payload。其余模块一律转调，公式只留这一份。
+
 ⚠️ 口径边界（别混用）
+  · 偏度三档不可互比：A1（境内主导）、A4（落库冻结，恒>100）、A5（决策 100 中轴）
+    各有各的用途与历史序列，**禁止跨档替换或互相比较数值**。
   · `calc/option_monitor.py::calc_skew()` 与 `calc_risk_reversal()` **同源**，
-    都走 `skew_unified.skew_25d()`，IV 与选月逐位一致；
+    都走 `skew_unified.skew_25d()`（= pcr_skew.rr_25d），IV 与选月逐位一致；
     唯一差别是符号约定：`calc_skew` 的 `iv_skew = put25 − call25`（正=恐慌），
     `calc_risk_reversal` 的 `rr = call25 − put25`（沿用历史口径，A股常态为负），
     两者互为相反数。
@@ -56,6 +67,7 @@ __all__ = [
     'moments',
     'skew_dual',
     'skew_unified',
+    'pcr_skew',
     'gex_weighted',
     'wing_danger',
     'iv_history',

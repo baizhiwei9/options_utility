@@ -81,65 +81,18 @@ def _norm_opt_type(raw):
 def to_option_contracts(contracts, trade_date=None):
     """把 options 库的 dict 合约转成本库 OptionContract 列表。
 
-    - 已是 OptionContract 的原样保留；
-    - `maturity_date` / `expiry` 都认，统一成 YYYYMMDD；
-    - `dte` 优先按 trade_date 现算，算不出才用合约里自带的 dte 字段
-      （数据源自带的 dte 常按自然日粗算，跨周末会偏）。
+    2026-12-10：实现已收进唯一口径层 `calc/cn/pcr_skew.py`（A1），本函数只转调。
     """
-    td = None
-    if trade_date:
-        td = datetime.datetime.strptime(str(trade_date), '%Y%m%d')
-
-    out = []
-    for c in contracts or []:
-        if isinstance(c, OptionContract):
-            out.append(c)
-            continue
-
-        exp = str(c.get('maturity_date') or c.get('expiry') or '').strip()
-        exp = exp.replace('-', '').replace('/', '')[:8]
-
-        dte = 0
-        if td is not None and exp:
-            try:
-                dte = (datetime.datetime.strptime(exp, '%Y%m%d') - td).days
-            except ValueError:
-                dte = 0
-        if not dte:
-            try:
-                dte = int(c.get('dte') or 0)
-            except (TypeError, ValueError):
-                dte = 0
-
-        def _f(*keys):
-            for k in keys:
-                v = c.get(k)
-                if v not in (None, ''):
-                    try:
-                        return float(v)
-                    except (TypeError, ValueError):
-                        continue
-            return 0.0
-
-        out.append(OptionContract(
-            code=str(c.get('code') or c.get('symbol') or ''),
-            underlying=str(c.get('underlying') or c.get('target') or ''),
-            strike=_f('exercise_price', 'strike'),
-            expiry=exp,
-            opt_type=_norm_opt_type(c.get('call_put') or c.get('opt_type')),
-            close=_f('close', 'price'),
-            volume=_f('volume', 'vol'),
-            open_interest=_f('oi', 'open_interest'),
-            amount=_f('amount'),
-            iv=_f('iv'),
-            dte=dte,
-        ))
-    return out
+    from .pcr_skew import to_option_contracts as _impl
+    return _impl(contracts, trade_date)
 
 
 def skew_25d(contracts, spot_price, trade_date=None, r=0.03,
              min_dte=3, delta_level=0.25, normalize=True, preferred_min_dte=10):
-    """25d Risk Reversal 偏度（统一口径）。
+    """25d Risk Reversal 偏度（统一口径，A1）。
+
+    2026-12-10：实现已收进 `calc/cn/pcr_skew.py::rr_25d`，本函数只转调，
+    签名与返回结构完全不变。
 
     Args:
         contracts: 合约列表（dict 或 OptionContract 均可）
@@ -155,23 +108,10 @@ def skew_25d(contracts, spot_price, trade_date=None, r=0.03,
         dict: `{skew, rr, atm_iv, put25_iv, call25_iv, dte, expiry, contract_count}`
         全部为小数单位；合约不足或反解失败返回 None。
     """
-    if not contracts or not spot_price or spot_price <= 0:
-        return None
-
-    ocs = to_option_contracts(contracts, trade_date)
-    if not ocs:
-        return None
-
-    return calc_25d_risk_reversal(
-        ocs, spot_price, trade_date,
-        r=r,
-        min_dte=min_dte,
-        delta_level=delta_level,
-        normalize=normalize,
-        preferred_min_dte=preferred_min_dte,
-    )
-
-
+    from .pcr_skew import rr_25d
+    return rr_25d(contracts, spot_price, trade_date, r=r, min_dte=min_dte,
+                  delta_level=delta_level, normalize=normalize,
+                  preferred_min_dte=preferred_min_dte)
 if __name__ == '__main__':
     # 自检：不依赖外部数据源，用构造合约验证选月与符号。
     # 2026-11-18：data_hub 已删除 bs_price（纯适配器 options_utility）。按「所有

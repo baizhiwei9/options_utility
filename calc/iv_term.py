@@ -116,33 +116,11 @@ def _get_atm_iv_from_chain(exp_data, spot):
 def _get_pcr(exp_data, spot):
     """计算PCR（成交量口径优先，其次持仓量）。
 
-    2026-11-18 收敛：选月已由 exp_data 在上层完成（dte≥MIN_NEAR_DTE），本函数
-    只做求和相除。
-    2026-12-10：**整条链已与 data_hub 无关** —— 本函数本地求和相除，BS 反解与
-    25Δ 行权价走本库 calc/cn/option_math.py，不再经 option_monitor（后者仍带
-    data_hub 的 pro 代理与实时行情依赖）。历史：2026-11-28 去掉私有库 data_hub
-    的 calc_pcr_from_df 调用（公开库单独安装时
-    这里必抛 ModuleNotFoundError，整条期限结构分析直接 error。口径不变（原始
-    求和相除、下游统一 round(,3)），也就没有双重取整漂移问题。
+    2026-12-10：实现已收进 `calc/cn/pcr_skew.py::pcr_from_expiry`（B5），本函数只转调；
+    选月仍由上层 exp_data 完成（dte≥MIN_NEAR_DTE）。
     """
-    calls = exp_data['calls']
-    puts = exp_data['puts']
-    if not calls and not puts:
-        return None
-
-    def _vol(items):
-        return sum(float(c.get('vol', c.get('volume', 0)) or 0) for c in items)
-
-    def _oi(items):
-        return sum(float(c.get('oi', 0) or 0) for c in items)
-
-    call_vol, put_vol = _vol(calls), _vol(puts)
-    if call_vol > 0:
-        return put_vol / call_vol
-    call_oi, put_oi = _oi(calls), _oi(puts)
-    return put_oi / call_oi if call_oi > 0 else None
-
-
+    from calc.cn.pcr_skew import pcr_from_expiry
+    return pcr_from_expiry(exp_data)
 def _get_skew(exp_data, spot, r=0.02):
     """计算Skew（25Delta put IV - 25Delta call IV）"""
     dte = exp_data['dte']
