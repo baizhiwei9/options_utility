@@ -14,7 +14,7 @@ import math
 import numpy as np
 
 from calc.fetch_eastmoney import fetch_option_chain, get_spot_price
-from calc.option_monitor import bs_iv, bs_call, bs_put, delta_to_strike, calc_skew
+from calc.cn.option_math import bs_iv, bs_call, bs_put, delta_to_strike
 
 # 乘数唯一事实来源：calc/multipliers.py
 try:
@@ -118,8 +118,10 @@ def _get_pcr(exp_data, spot):
 
     2026-11-18 收敛：选月已由 exp_data 在上层完成（dte≥MIN_NEAR_DTE），本函数
     只做求和相除。
-    2026-11-28：**去掉对私有库 data_hub 的依赖** —— 原来为了统一口径去调
-    data_hub.option_metrics.calc_pcr_from_df，公开库单独安装（没有 DataHub）时
+    2026-12-10：**整条链已与 data_hub 无关** —— 本函数本地求和相除，BS 反解与
+    25Δ 行权价走本库 calc/cn/option_math.py，不再经 option_monitor（后者仍带
+    data_hub 的 pro 代理与实时行情依赖）。历史：2026-11-28 去掉私有库 data_hub
+    的 calc_pcr_from_df 调用（公开库单独安装时
     这里必抛 ModuleNotFoundError，整条期限结构分析直接 error。口径不变（原始
     求和相除、下游统一 round(,3)），也就没有双重取整漂移问题。
     """

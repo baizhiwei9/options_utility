@@ -25,9 +25,15 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 import pandas as pd
+from scipy.optimize import brentq
+from scipy.stats import norm
 
 __all__ = [
     "OptionContract",
+    "bs_d1",
+    "bs_call",
+    "bs_put",
+    "bs_iv",
     "implied_vol",
     "bs_delta",
     "delta_to_strike",
@@ -91,24 +97,74 @@ class OptionContract:
     ask: float = 0.0
 
 
+def bs_d1(S: float, K: float, T: float, r: float, sigma: float, q: float = 0.0):
+    """BS d1（含连续股息率 q）。"""
+    try:
+        return (math.log(S / K) + (r - q + 0.5 * sigma ** 2) * T) / (sigma * math.sqrt(T))
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+def bs_call(S: float, K: float, T: float, r: float, sigma: float, q: float = 0.0):
+    """欧式看涨 BS 定价（逐行移植自 calc.option_monitor，数值口径一致）。"""
+    d1 = bs_d1(S, K, T, r, sigma, q)
+    if d1 is None:
+        return max(S - K, 0)
+    d2 = d1 - sigma * math.sqrt(T)
+    try:
+        return S * math.exp(-q * T) * norm.cdf(d1) - K * math.exp(-r * T) * norm.cdf(d2)
+    except Exception:                                        # noqa: BLE001
+        return max(S - K, 0)
+
+
+def bs_put(S: float, K: float, T: float, r: float, sigma: float, q: float = 0.0):
+    """欧式看跌 BS 定价。"""
+    d1 = bs_d1(S, K, T, r, sigma, q)
+    if d1 is None:
+        return max(K - S, 0)
+    d2 = d1 - sigma * math.sqrt(T)
+    try:
+        return K * math.exp(-r * T) * norm.cdf(-d2) - S * math.exp(-q * T) * norm.cdf(-d1)
+    except Exception:                                        # noqa: BLE001
+        return max(K - S, 0)
+
+
+def bs_iv(S: float, K: float, T: float, r: float, mkt_price: float,
+          opt_type: str = 'call', q: float = 0.0):
+    """BS 反推 IV（Brent 法，逐行移植自 calc.option_monitor）。
+
+    失败返回 None（**不是** 0.0）—— 与 ``option_monitor.bs_iv`` 语义一致，
+    调用方按 None 判断“该合约不可用”。
+    """
+    if T <= 0 or mkt_price <= 0:
+        return None
+    intrinsic = max(S - K, 0) if opt_type == 'call' else max(K - S, 0)
+    if mkt_price < intrinsic:
+        return None
+
+    def obj(sigma):
+        p = bs_call(S, K, T, r, sigma, q) if opt_type == 'call' \
+            else bs_put(S, K, T, r, sigma, q)
+        return p - mkt_price if p is not None else 1e10
+
+    try:
+        iv = brentq(obj, 0.001, 5.0, xtol=1e-6)
+        return iv if 0.01 < iv < 3.0 else None
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
 def implied_vol(option_price: float, S: float, K: float, T: float,
                 r: float = 0.025, is_call: bool = True,
                 max_iter: int = 100, tol: float = 1e-6) -> float:
-    """BS 反推隐含波动率（库内 ``calc.option_monitor.bs_iv``）。
+    """BS 反推 IV（**本地实现**，失败返回 0.0 以兼容旧调用方）。
 
-    返回口径与旧调用方对齐：失败返回 0.0（不是 None），成功为年化小数。
+    2026-12-10：原实现转调 ``calc.option_monitor.bs_iv``，会把 option_monitor
+    整条 data_hub 依赖（pro 代理 / realtime_spot / get_etf_close）带进来；
+    现改为本地 ``bs_iv``，本模块自此零外部依赖。
     ``max_iter`` / ``tol`` 保留仅为兼容旧签名，已不使用。
     """
-    if option_price is None or S is None or K is None or T is None:
-        return 0.0
-    if option_price <= 0 or S <= 0 or K <= 0 or T <= 0:
-        return 0.0
-    try:
-        from calc.option_monitor import bs_iv
-    except ImportError:                        # 脚本直挂（无包上下文）
-        from option_monitor import bs_iv        # type: ignore
-    iv = bs_iv(float(S), float(K), float(T), float(r), float(option_price),
-               "call" if is_call else "put")
+    iv = bs_iv(S, K, T, r, option_price, "call" if is_call else "put")
     return float(iv) if iv else 0.0
 
 
