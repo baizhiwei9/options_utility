@@ -212,7 +212,7 @@ def _fetch_level0_datahub(symbol, cfg, start_date=None, end_date=None):
         _root = _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
         from data_hub.collectors.futures.futures_main_daily import get_futures_main_daily
         from data_hub.collectors.stocks.index_daily import get_index_daily
-        from data_hub.collectors.bond.interest_rate import get_bond_yield
+        from data_hub.core.private_edb import bond_yield as get_bond_yield
     except Exception as _e:                       # noqa: BLE001
         return None, None, f'data_hub 不可用: {str(_e)[:60]}'
 
