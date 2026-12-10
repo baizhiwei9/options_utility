@@ -159,9 +159,8 @@ for _p in (DATAHUB_SCRIPTS_DIR, _HUB_ROOT):
     sys.path.insert(0, _p)
 
 # ---- EDB SQLite 主库（统一一份，2026-11-24 调整）----
-# 全平台只有一份 EDB：<data_hub 仓库根>/data_hub/edb/data/edb.sqlite3
-# （data_hub.edb.store.db_path() 的默认值）。路径口径由 DataHub 自己决定，
-# 需要换库时只设 EDB_DB_PATH 一个环境变量——不要在这里另指副本：
+# 全平台只有一份 EDB（已随基础数据迁私有 ak_data，公开仓经 private_edb 桥只读）。
+# 路径口径由私有包决定，需要换库时只设 EDB_DB_PATH 一个环境变量——不要在这里另指副本：
 # 曾经指到「外汇掉期点」卷下的旧快照，那份和主库不同步，读到的数据是旧的。
 # 库不可用（如云盘只读）时红线#7 会判 has_data=False 自动跳过，不影响其余红线。
 try:
@@ -1083,8 +1082,8 @@ def _edb_series(code):
     out = None
     try:
         import pandas as _pd
-        from data_hub import edb as _edb
-        df = _edb.get_series(code)
+        from data_hub.core.private_edb import get_series
+        df = get_series(code)
         if df is not None and len(df):
             df = df.dropna(subset=['value'])
             if len(df):
