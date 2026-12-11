@@ -36,7 +36,20 @@ from .vol_surface_data import fetch_all_vol_data
 _LIB = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "_lib"))
 if _LIB not in sys.path:
     sys.path.insert(0, _LIB)
-import app_secrets  # noqa: E402
+try:  # 由调用方注入（precious 的 case/_lib）；公开仓下退化为环境变量
+    import app_secrets  # noqa: E402
+except ImportError:  # pragma: no cover
+    class _EnvSecrets:
+        """feishu.webhook → FEISHU_WEBHOOK，tushare.token → TUSHARE_TOKEN。"""
+
+        def get(self, key, default=None):
+            import os
+            return os.environ.get(str(key).replace(".", "_").upper(), default)
+
+        def is_placeholder(self, v):
+            return not bool(v)
+
+    app_secrets = _EnvSecrets()
 
 VOL_SURFACE_WEBHOOK = app_secrets.get("feishu.webhook", default="") or ""
 
