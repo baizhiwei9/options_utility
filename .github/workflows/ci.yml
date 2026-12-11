@@ -1,0 +1,90 @@
+name: ci
+
+# 公开镜像仓的 CI。L0/EDB 功能依赖私有 datahub-multi-tier，因此：
+# - static 任务永远跑（语法 + 禁止旧 data_hub.edb 路径）；
+# - tests 任务需要仓库 secret `DATAHUB_REPO_TOKEN` 检出私有兄弟仓，
+#   未配置时跳过并打 warning（不制造假红）。
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: 静态检查（py_compile + 迁移残留）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 语法编译
+        run: python -m compileall -q .
+
+      - name: 迁移残留扫描
+        # 公开仓只允许经 data_hub.core.private_edb 桥访问 EDB；
+        # `data_hub.edb` / `from data_hub import edb` 已于 2026-12-10 删除。
+        # 旧 collectors.bond.interest_rate 仅保留 DataFrame 分支内的降级 fallback。
+        shell: bash
+        run: |
+          set -euo pipefail
+          bad=$(grep -rnE --include='*.py' \
+            -e 'from data_hub import edb([^A-Za-z0-9_]|$)' \
+            -e '(^|[^A-Za-z0-9_])data_hub\.edb\.' \
+            . || true)
+          if [ -n "$bad" ]; then
+            echo "$bad"
+            echo "::error::发现已删除的 data_hub.edb 引用"
+            exit 1
+          fi
+
+  tests:
+    name: pytest（离线）
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 检出私有依赖 datahub-multi-tier
+        if: ${{ secrets.DATAHUB_REPO_TOKEN != '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: baizhiwei9/datahub-multi-tier
+          token: ${{ secrets.DATAHUB_REPO_TOKEN }}
+          path: _deps/datahub-multi-tier
+
+      - uses: actions/setup-python@v5
+        if: ${{ secrets.DATAHUB_REPO_TOKEN != '' }}
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 安装依赖
+        if: ${{ secrets.DATAHUB_REPO_TOKEN != '' }}
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest
+
+      - name: pytest（断网）
+        if: ${{ secrets.DATAHUB_REPO_TOKEN != '' }}
+        env:
+          PYTHONPATH: "${{ github.workspace }}:${{ github.workspace }}/_deps/datahub-multi-tier"
+          # 防止用例意外联网：出站全打进黑洞端口
+          HTTP_PROXY: "http://127.0.0.1:9"
+          HTTPS_PROXY: "http://127.0.0.1:9"
+          NO_PROXY: ""
+        run: python -m pytest -q tests
+
+      - name: 未配置 DATAHUB_REPO_TOKEN
+        if: ${{ secrets.DATAHUB_REPO_TOKEN == '' }}
+        run: |
+          echo "::warning::未配置 DATAHUB_REPO_TOKEN，跳过依赖 data_hub 的测试；本地请按 README 配置兄弟目录后跑全量 pytest"

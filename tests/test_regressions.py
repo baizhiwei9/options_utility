@@ -63,12 +63,20 @@ class TestNameErrorsWereFixed(unittest.TestCase):
     """#1 / #2 / #3 / #4：四个 NameError 型 bug"""
 
     def test_pcr_macd_uses_pcr_not_option_pcr(self):
-        """#1 声明的是 import pcr，就必须调 pcr.get_all_index_pcr。"""
+        """#1 函数内把 pcr 模块绑成别名，就必须调 pcr.get_all_index_pcr。"""
         src = _src('calc/pcr_macd.py')
-        self.assertIn('import pcr', src)
         self.assertNotIn('option_pcr.get_all_index_pcr', src,
                          'pcr_macd.py 又用回了未定义的 option_pcr')
         self.assertIn('pcr.get_all_index_pcr', src)
+        # 现实现是函数内 `import calc.pcr as pcr`，按 AST 认别名而不是认字面量
+        fn = next((n for n in ast.walk(ast.parse(src))
+                   if isinstance(n, ast.FunctionDef)
+                   and n.name == 'build_pcr_macd_message'), None)
+        self.assertIsNotNone(fn, '找不到 build_pcr_macd_message')
+        aliases = {a.asname: a.name
+                   for n in ast.walk(fn) if isinstance(n, ast.Import)
+                   for a in n.names}
+        self.assertEqual(aliases.get('pcr', '').split('.')[-1], 'pcr')
 
     def test_pcr_macd_message_runs(self):
         """#1 端到端（不联网）：把上游取数全部打桩，只验证名字绑定对。
@@ -102,7 +110,8 @@ class TestNameErrorsWereFixed(unittest.TestCase):
     def test_close_uses_skew_history_not_skew_history_db(self):
         """#2 close.py 导入的是 skew_history，就不能再用 skew_history_db.*"""
         src = _src('alert/reports/close.py')
-        self.assertIn('import skew_history', src)
+        # 现实现是 `import calc.db.skew_history as skew_history`，按别名匹配
+        self.assertRegex(src, r'import\s+\S*skew_history\s+as\s+skew_history')
         self.assertNotIn('skew_history_db.', src,
                          'close.py 又用回了未定义的 skew_history_db（SKEW 历史库会静默停写）')
         self.assertIn('skew_history.append_daily', src)

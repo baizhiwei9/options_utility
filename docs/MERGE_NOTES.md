@@ -163,7 +163,7 @@ python cli.py cn-us --no-cn --dry-run       # 生成 outputs/cn_us_<日期>.html
 1. `cp config/private.example.py config/private.py` 填凭证；`python config/credentials.py` 确认装载。
 2. 把原 `outputs/*_sent_lock.json`（幂等锁）复制到 `state/`，否则切换当天会把已发过的报警再推一遍。
 3. 逐个子命令 `--dry-run` 跑一遍，与原脚本同日输出对齐（重点看偏度、PCR、R 值、灯级）。
-4. 改 crontab：`python /path/options_utility/cli.py <子命令> …`。
+4. 改 crontab：生产入口是 ak-data 的 `python -m ak_data.options_utility.cli <子命令> …`（`ak_data/options_utility` 为唯一实现归属）。本仓的 `cli.py` 仅作公开镜像/独立安装时使用；两套入口不要同时调度，避免修复只落一边。
 5. 观察 1–2 周无异常后再下线原脚本；原链路**本次未做任何修改**，随时可回退。
 ---
 

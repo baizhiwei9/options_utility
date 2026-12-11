@@ -18,3 +18,12 @@ mplfinance>=0.12     # 偏度轨 K 线子图
 # ---- 可选：仅部分推送/报表功能需要 ----
 # 飞书推送已内置（alert/notifier/feishu_push.py 用 requests 直连 webhook/API）
 # 央行资金面 / 美元流动性指纹卡片渲染为外部工程，配置 CIRCFLOW_DIR 后才启用
+
+# ---- 私有域桥（不发布到 PyPI，部署时按兄弟目录 / PYTHONPATH 提供）----
+# L0 行情、国债基差、红线#7 的 EDB 取数需要：
+#   datahub-multi-tier：需包含 data_hub.core.private_edb（2026-12-10 起）
+#     python -m pip install -e ../datahub-multi-tier
+#   ak-data（私有 EDB 真源；private_edb 桥运行期依赖）：
+#     python -m pip install -e ../ak-data
+# 两者都缺时 L0 会降级到 L1 AKShare，EDB 红线判 has_data=False 并把原因写进
+# unavailable_reason（不再把「私有包未安装」静默当成「没有数据」）。
