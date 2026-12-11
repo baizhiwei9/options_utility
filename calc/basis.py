@@ -199,6 +199,47 @@ def calc_multi_percentiles(history_values, current_value=None):
 
 # ========== 三级降级数据采集 ==========
 
+def _bond_yield_with_fallback(start_date=None, end_date=None):
+    """中债国债收益率曲线：private_edb 桥 → 旧版 collectors 实现。
+
+    ``data_hub.core.private_edb.bond_yield`` 是**惰性代理**：模块可以正常
+    import，缺私有 ``ak_data`` 时直到调用才抛 ``PrivateDomainMissing``
+    （ImportError 子类）。因此回退判定必须放在**调用期**——只包在 import
+    外面的 try/except 在当前 datahub 上永远等不到异常，回退分支不可达。
+
+    Returns: ``(df, err)``；成功时 err 为 None，失败时 df 为 None、
+    err 为可直接回给上层的「国债桥不可用/国债异常」文案。
+    """
+    try:
+        from data_hub.core.private_edb import bond_yield as _bridge
+    except Exception as _e_new:                   # noqa: BLE001
+        _bridge = None
+        _bridge_err = _e_new
+    else:
+        _bridge_err = None
+
+    if _bridge is not None:
+        try:
+            return _bridge(start_date=start_date, end_date=end_date), None
+        except ImportError as _e_call:
+            # 惰性加载在调用期才暴露缺 ak_data，转走旧实现
+            _bridge_err = _e_call
+        except Exception as _e:                   # noqa: BLE001
+            return None, f'data_hub 国债异常: {_e}'
+
+    try:
+        from data_hub.collectors.bond.interest_rate import (
+            get_bond_yield as _legacy,
+        )
+    except Exception as _e_old:                   # noqa: BLE001
+        return None, (f'data_hub 国债桥不可用: private_edb={_bridge_err}; '
+                      f'interest_rate={_e_old}')
+    try:
+        return _legacy(start_date=start_date, end_date=end_date), None
+    except Exception as _e:                       # noqa: BLE001
+        return None, f'data_hub 国债异常: {_e}'
+
+
 def _fetch_level0_datahub(symbol, cfg, start_date=None, end_date=None):
     """Level 0: data_hub 统一接口（AKShare→Baostock→AxData→Tushare→Web 五级降级）
 
@@ -253,21 +294,11 @@ def _fetch_level0_datahub(symbol, cfg, start_date=None, end_date=None):
         # 中债国债收益率曲线：spot_symbol 直接是期限列名（T→10年 / TF→5年 / TS→1年 / TL→30年）
         # 2026-11-18：data_hub get_bond_yield 已修好 start_date/end_date 透传，国债基差正式走 L0。
         term = spot_symbol
-        # bond 桥按需导入：private_edb（2026-12-10+）优先，旧版 data_hub 退回
-        # collectors.bond.interest_rate。只影响国债分支，股指 L0 不再跟着陪葬。
-        try:
-            from data_hub.core.private_edb import bond_yield as get_bond_yield
-        except Exception as _e_new:               # noqa: BLE001
-            try:
-                from data_hub.collectors.bond.interest_rate import get_bond_yield
-            except Exception as _e_old:           # noqa: BLE001
-                return None, None, (
-                    f'data_hub 国债桥不可用: private_edb={_e_new}; '
-                    f'interest_rate={_e_old}')
-        try:
-            df_bond = get_bond_yield(start_date=start_date, end_date=end_date)
-        except Exception as _e:                   # noqa: BLE001
-            return None, None, f'data_hub 国债异常: {_e}'
+        # bond 桥按需加载：private_edb（2026-12-10+）优先，旧版 data_hub 回退
+        # collectors.bond.interest_rate。只影响国债分支，股指 L0 不跟着陪葬。
+        df_bond, _bond_err = _bond_yield_with_fallback(start_date, end_date)
+        if _bond_err:
+            return None, None, _bond_err
         if df_bond is None or len(df_bond) == 0:
             return None, None, 'data_hub 国债返回空'
         df_bond = df_bond[df_bond['曲线名称'].astype(str).str.contains('国债', na=False)]

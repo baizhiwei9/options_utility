@@ -97,16 +97,15 @@ def _call_with_budget(fn, timeout, default=None, label=''):
 def _per_symbol_timeout(remaining, symbols_left):
     """下一个品种的取数预算（秒）；<=0 表示本轮已无预算。
 
-    等分剩余时间，并给后面每个品种保底 _SYMBOL_MIN_SEC，
-    避免第一个品种的探活/卡顿把整轮吃光；单品种再封顶 _SYMBOL_MAX_SEC。
+    按「剩余预算 / 剩余品种」动态分配，避免前两个品种各吃满
+    _SYMBOL_MAX_SEC 后把最后一个饿到只剩几秒（正常取数 60~70s 会被截断）。
+    单品种保底 _SYMBOL_MIN_SEC、封顶 _SYMBOL_MAX_SEC；剩余不足保底时
+    直接给剩下的全部预算。
     """
     if remaining <= 0 or symbols_left <= 0:
         return 0.0
-    keep = _SYMBOL_MIN_SEC * max(symbols_left - 1, 0)
-    usable = remaining - keep
-    if usable <= 0:
-        return remaining
-    return min(_SYMBOL_MAX_SEC, max(_SYMBOL_MIN_SEC, usable))
+    share = remaining / float(symbols_left)
+    return min(_SYMBOL_MAX_SEC, max(min(_SYMBOL_MIN_SEC, remaining), share))
 
 # 邮件配置（163 SMTP）
 EMAIL_CONFIG = {
@@ -236,27 +235,35 @@ def evaluate(pctile, today):
 
 
 def _run_impl():
+    """跑一轮盘中基差检查，返回进程退出码。
+
+    0 = 正常（含「非交易日/非交易时段」这类合法跳过，以及部分品种成功）；
+    2 = 本轮没有取到任何品种的数据（取数异常 / 全部被预算截断），
+        health_run 要据此保留失败连败，不能记成成功。
+    """
     now = datetime.datetime.now()
     today_str = now.strftime('%Y%m%d')
     run_time_str = now.strftime('%H:%M')
-    
+
     # 交易日检查
     if not is_trading_day():
         print(f'[INFO] {today_str} 非交易日，跳过')
-        return
-    
+        return 0
+
     # 交易时段检查（09:30-15:00）
     hour_min = now.hour * 60 + now.minute
     if hour_min < 9*60 + 30 or hour_min > 15*60 + 15:
         print(f'[INFO] 当前 {run_time_str} 非交易时段，跳过')
-        return
-    
+        return 0
+
     print(f'=== 期货基差盘中监控 {today_str} {run_time_str} ===')
     print(f'告警阈值：基差 ≤ {LOW_PERCENTILE}%分位 或 ≥ {HIGH_PERCENTILE}%分位')
     
     alerted = load_alerted(today_str)
     new_alerts = []
     success_count = 0
+    fail_reasons = []          # 本轮没取到数的品种及原因（收尾时打印）
+    budget_truncated = False   # 是否被预算截断过（整轮硬预算 / 单品种跳过）
 
     # 取数截止线：给收尾（写状态 / 推送）留出预留时间
     _deadline = _PROC_T0 + max(MAX_RUNTIME_SEC - _BUDGET_RESERVE_SEC, 60)
@@ -271,19 +278,31 @@ def _run_impl():
                                   len(MONITOR_SYMBOLS) - _idx)
         if _to <= 0:
             print('  [预算] 本轮取数时间已用尽，跳过（下一档自动重试）')
+            budget_truncated = True
+            fail_reasons.append(f'{sym}: 预算耗尽')
             continue
         try:
             _res = _call_with_budget(lambda _s=sym: get_basis_daily(_s), _to,
                                      default=None, label=f'{sym} 基差取数')
+        except _BudgetExit:
+            # 整轮 SIGALRM 到点：不再发起新请求，但已取到的品种照常收尾
+            # （写告警状态 / 推送），不能让中途中断把已有结果一起丢掉。
+            print('  [预算] 整轮硬预算到点，停止后续品种（下一档自动重试）')
+            budget_truncated = True
+            fail_reasons.append(f'{sym}: 整轮硬预算耗尽')
+            break
         except Exception as e:
             print(f'  [ERR] 数据获取异常: {e}')
+            fail_reasons.append(f'{sym}: {e}')
             continue
         if _res is None:
+            fail_reasons.append(f'{sym}: 取数超时/无返回')
             continue
         fut, spot, basis, source, error = _res
 
         if not basis:
             print(f'  [ERR] 无基差数据: {error}')
+            fail_reasons.append(f'{sym}: 无基差数据({error})')
             continue
         
         success_count += 1
@@ -342,13 +361,19 @@ def _run_impl():
     
     print(f'\n{"="*50}')
     print(f'数据获取: {success_count}/{len(MONITOR_SYMBOLS)} 品种成功')
+    if fail_reasons:
+        print(f'[WARN] 未完成品种: {"；".join(fail_reasons)}')
     print(f'新增告警: {len(new_alerts)} 个')
-    
-    # 全部失败则静默
+
+    # 一个品种都没取到：不是「静默跳过」，而是本轮失败。返回非 0 让
+    # health_run 保留失败连败（rc=0 会被记成成功并把失败计数清零）。
     if success_count == 0:
-        print('[WARN] 全部品种数据获取失败，静默跳过')
-        return
-    
+        if budget_truncated:
+            print('[ERR] 预算耗尽前未取到任何品种的数据')
+        else:
+            print('[ERR] 全部品种数据获取失败')
+        return 2
+
     # 保存告警记录
     save_alerted(today_str, alerted)
     
@@ -361,10 +386,16 @@ def _run_impl():
             print(f'  ❌ 邮件发送失败')
     else:
         print('  无触发，静默')
+    return 0
 
 
 def run():
-    """入口：整轮硬预算兜底，超时优雅收尾（不把 rc=124 留给 health_run）。"""
+    """入口：整轮硬预算兜底，超时优雅收尾并返回退出码。
+
+    循环内的 SIGALRM 已在 _run_impl 里转成「停止后续品种」；这里兜的是
+    收尾阶段（写状态 / 发邮件）被硬预算打断的情况——那同样属于「本轮
+    没跑完」，返回 2，不能给 health_run 一个假的成功。
+    """
     armed = False
     try:
         signal.signal(signal.SIGALRM, _on_alarm)
@@ -373,10 +404,11 @@ def run():
     except Exception:                                      # noqa: BLE001
         pass  # 非主线程 / 平台不支持时退化为纯 per-symbol 预算
     try:
-        _run_impl()
+        return _run_impl()
     except _BudgetExit:
         print(f'\n[预算] 已到 {MAX_RUNTIME_SEC}s 硬预算，提前收尾；'
               f'未完成品种下一档自动重试')
+        return 2
     finally:
         if armed:
             try:
@@ -386,4 +418,4 @@ def run():
 
 
 if __name__ == '__main__':
-    run()
+    sys.exit(run())

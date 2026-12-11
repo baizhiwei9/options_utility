@@ -1102,7 +1102,10 @@ def _edb_series(code):
         _EDB_ERRORS[code] = f"{type(_e).__name__}: {_e}"
         print(f"    [WARN] EDB {code} 取数失败: {_EDB_ERRORS[code]}")
         return None
-    _EDB_ERRORS.pop(code, None)                   # 返回空序列：数据缺失
+    # 空序列是「真的没数据」而不是临时失败：同样进 memo，避免红线#7/#12
+    # 每次调用都重新打一遍私有 EDB。失败（异常）仍然不缓存，下次重试。
+    _EDB_MEMO[code] = None
+    _EDB_ERRORS.pop(code, None)
     return None
 
 

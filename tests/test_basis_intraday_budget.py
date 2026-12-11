@@ -14,8 +14,9 @@
 修复要点（与 VIX 采样 #53 同款）：
 
   · 单品种取数放 daemon 线程限时，超时只跳过本品种；
-  · 按剩余时间等分单品种预算，给后面品种保底，单品种封顶；
-  · 整轮 SIGALRM 兜底，到点优雅收尾，退出码保持 0；
+  · 按「剩余预算/剩余品种」动态分配，给单品种保底和封顶；
+  · 整轮 SIGALRM 兜底，到点优雅收尾；
+  · 0/3 品种取到数（含预算截断）返回退出码 2，health_run 不能记成功；
   · 超预算的品种下一档（每 30 分钟）自动重试，不重复告警。
 
 运行：
@@ -97,6 +98,18 @@ class TestPerSymbolTimeout(unittest.TestCase):
     def test_never_negative(self):
         self.assertGreaterEqual(bi._per_symbol_timeout(1.0, 3), 0.0)
 
+    def test_dynamic_split_does_not_starve_last_symbol(self):
+        # 200s / 3 品种：旧「每个先吃满 90s」会让第三个只剩 20s。
+        remaining, left, budgets = 200.0, 3, []
+        for _ in range(3):
+            to = bi._per_symbol_timeout(remaining, left)
+            budgets.append(to)
+            remaining -= to
+            left -= 1
+        self.assertAlmostEqual(budgets[0], 200.0 / 3, places=1)
+        self.assertGreaterEqual(budgets[-1], 60.0,
+                                '最后一个品种不能被饿到正常取数 60~70s 以下')
+
 
 class _FakeDateTime:
     @classmethod
@@ -111,7 +124,7 @@ class TestRunImplLoopBudget(unittest.TestCase):
         self._saved = {}
         for name in ('get_basis_daily', 'is_trading_day', 'load_alerted',
                      'save_alerted', 'datetime', '_SYMBOL_MAX_SEC',
-                     '_SYMBOL_MIN_SEC'):
+                     '_SYMBOL_MIN_SEC', 'evaluate', 'check_basis_extreme'):
             self._saved[name] = getattr(bi, name)
 
         bi.is_trading_day = lambda: True
@@ -120,6 +133,8 @@ class TestRunImplLoopBudget(unittest.TestCase):
         bi.datetime = types.SimpleNamespace(datetime=_FakeDateTime)
         bi._SYMBOL_MAX_SEC = 0.2
         bi._SYMBOL_MIN_SEC = 0.1
+        bi.evaluate = lambda pctile, day: types.SimpleNamespace(fired=[])
+        bi.check_basis_extreme = lambda sym, v: (False, None, 50.0, 0.0, 0.0, 20)
 
     def tearDown(self):
         for name, val in self._saved.items():
@@ -137,13 +152,38 @@ class TestRunImplLoopBudget(unittest.TestCase):
         bi.get_basis_daily = fake_get
 
         t0 = time.time()
-        bi._run_impl()
+        rc = bi._run_impl()
         elapsed = time.time() - t0
 
         self.assertEqual(seen, bi.MONITOR_SYMBOLS,
                          '慢品种超时后，后续品种仍应发起取数')
         self.assertLess(elapsed, 1.5,
                         '慢品种应被预算截断，不能拖住整轮')
+        self.assertEqual(rc, 2, '0/3 品种取到数必须返回非 0（health_run 记失败）')
+
+    def test_all_failed_returns_nonzero(self):
+        bi.get_basis_daily = lambda sym: (None, None, None, 'fake', 'down')
+        self.assertEqual(bi._run_impl(), 2)
+
+    def test_partial_success_returns_zero(self):
+        saved = []
+
+        def fake_get(sym):
+            if sym == 'IF':
+                return ({}, {}, {'20261211': {'basis_abs': 1.0}}, 'fake', '')
+            return (None, None, None, 'fake', 'down')
+
+        bi.get_basis_daily = fake_get
+        bi.save_alerted = lambda today, alerted: saved.append(alerted)
+        self.assertEqual(bi._run_impl(), 0)
+        self.assertTrue(saved, '部分成功仍应写告警状态')
+
+    def test_budget_exit_inside_loop_returns_nonzero(self):
+        def boom(sym):
+            raise bi._BudgetExit()
+
+        bi.get_basis_daily = boom
+        self.assertEqual(bi._run_impl(), 2)
 
 
 class TestRunWrapper(unittest.TestCase):
