@@ -1260,7 +1260,9 @@ def run(dry_run=False, once=False, state_path=None, tiers=None,
         # 预算内取不到的指数本轮置空，15 分钟后的下一次采样自然重试。
         bars = {}
         if not (skip_ma and skip_vwap):
-            _index_deadline = time.time() + max(INDEX_FETCH_BUDGET_SEC, 10)
+            # 双上限：日线档自己的预算，且必须给落库/推送留 30s，不能拖到 alarm。
+            _index_deadline = min(time.time() + max(INDEX_FETCH_BUDGET_SEC, 10),
+                                  t0 + MAX_RUNTIME_SEC - 30)
             try:
                 bars = yva._fetch_index_bars(deadline=_index_deadline)
                 _missing_idx = [d['name'] for d in bars.values()
