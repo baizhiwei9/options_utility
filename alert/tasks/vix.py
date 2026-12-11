@@ -610,18 +610,75 @@ def _mk_opt_entry(e, level, retries=0):
     }
 
 
+def _ak_contracts(chain):
+    """DataHub 盘中链（exercise_price/call_put/maturity_date/vol/oi）→ ak_data 合约契约。"""
+    out = []
+    for c in chain or []:
+        strike = c.get('exercise_price')
+        expiry = c.get('maturity_date')
+        opt = str(c.get('call_put') or '').upper()[:1]
+        if strike is None or not expiry or opt not in ('C', 'P'):
+            continue
+        out.append({
+            'strike': strike,
+            'expiry': expiry,
+            'opt_type': opt,
+            'close': c.get('close'),
+            'volume': c.get('vol'),
+            'open_interest': c.get('oi'),
+            'iv': c.get('iv'),
+            'dte': c.get('dte'),
+        })
+    return out
+
+
+def _compute_l1_metrics(chain, spot, td_compact):
+    """盘中链 → 情绪指标。计算真源已迁私有 ak-data（datahub#444）。
+
+    DataHub 侧 ``compute_metrics_from_chain`` 现为「必抛桩」，不再当实现调用。
+    返回旧字段名（vol_pcr / iv_skew / atm_iv / oi_pcr / amt_pcr），口径：
+    ``ak_data.option_compute.compute_metrics`` 的 pcr_vol / skew_25d / pcr_oi
+    （IV 与偏度均为小数）。
+    """
+    from ak_data import option_compute  # noqa: PLC0415 - 缺依赖时由调用方明确降级
+
+    res = option_compute.compute_metrics(_ak_contracts(chain), spot, td_compact) or {}
+    call_amt = sum(float(c.get('amount') or 0) for c in chain
+                   if str(c.get('call_put') or '').upper()[:1] == 'C')
+    put_amt = sum(float(c.get('amount') or 0) for c in chain
+                  if str(c.get('call_put') or '').upper()[:1] == 'P')
+    return {
+        'vol_pcr': res.get('pcr_vol'),
+        'iv_skew': res.get('skew_25d'),
+        'atm_iv': res.get('atm_iv'),
+        'oi_pcr': res.get('pcr_oi'),
+        'amt_pcr': (put_amt / call_amt) if call_amt > 0 else None,
+        'vix': res.get('vix'),
+        'warnings': res.get('warnings') or [],
+    }
+
+
 def _opt_l1_one(key, td_compact, deadline):
     """L1：单标的实时期权链 → 全套情绪指标。"""
     oi = _oi()
-    cfg = oi.OPTION_TARGETS.get(key) or {}
     r = oi.fetch_intraday_chain(key) or {}
     chain = r.get('chain') or []
     spot = r.get('spot')
     if not chain or not spot:
         return {'error': r.get('error') or 'empty_chain'}
-    met = oi.compute_metrics_from_chain(chain, spot, cfg.get('exchange') or '',
-                                        td_compact)
-    if not met:
+    # 开盘瞬间全链成交为 0 的快照（如 09:30 MO）不参与计算：陈旧收盘价外推
+    # 出来的 skew/PCR 会制造新的极值误报（2026-11-09 口径）。仅在链本身带
+    # 成交量字段时启用该闸门，避免把「源不提供成交量」误判成「未开盘」。
+    vols = [c.get('vol') for c in chain]
+    if any(v is not None for v in vols) and \
+            sum(1 for v in vols if (v or 0) > 0) < 5:
+        return {'error': 'quote_not_ready'}
+    try:
+        met = _compute_l1_metrics(chain, spot, td_compact)
+    except ImportError as exc:
+        return {'error': 'ak_data_unavailable: %s' % str(exc)[:120]}
+    if met.get('vol_pcr') is None and met.get('iv_skew') is None \
+            and met.get('oi_pcr') is None and met.get('atm_iv') is None:
         return {'error': 'compute_empty'}
     met = dict(met)
     met['source_detail'] = r.get('source')
@@ -681,6 +738,10 @@ def _fetch_option_with_fallback(keys, td_compact, deadline, budget, sample_time=
                 out[k] = _mk_opt_entry(e, SRC_REALTIME, retries=i)
                 if i:
                     _log('[retry] 期权 %s 第 %d 次重试成功' % (k, i))
+                break
+            if str(e.get('error') or '').startswith('ak_data_unavailable'):
+                # 依赖缺失不是瞬时故障：重试无意义，直接走 L2/L3 降级。
+                _log('[opt] %s 指标计算不可用：%s' % (k, e.get('error')))
                 break
             if e.get('error') == 'quote_not_ready':
                 # 2026-11-09：开盘快照无成交 → 重试/降级都无意义，
@@ -1688,17 +1749,22 @@ if __name__ == '__main__':
 
     signal.signal(signal.SIGALRM, _alarm)
     signal.alarm(MAX_RUNTIME_SEC)
+    rc = 0
     try:
         _s = run(dry_run=_dry, once=_once, state_path=_state, tiers=_tiers,
                  skip_ma=_skip_ma, skip_opt=_skip_opt, skip_vwap=_skip_vwap)
     except _SamplerTimeout as e:  # noqa
+        # 超时不是成功：必须让外层 health_run 看到非 0（rc=124），否则被截断的
+        # 采样会被记成成功，监控告警整条消失（#469）。
         _log('[timeout] %s' % e)
+        rc = 124
         _s = {'skipped': True, 'skip_reason': str(e), 'run_at': '', 'trading_date': '',
               'sample_time': '', 'vix_map': {}, 'intraday_max': {}, 'tier_new': [],
               'tier_pushed': [], 'ma_new': [], 'ma_pushed': [], 'ma_positions': {},
               'errors': [str(e)], 'pushed': [], 'elapsed': MAX_RUNTIME_SEC}
     except Exception as e:  # noqa
         _log('[fatal] %s: %s' % (type(e).__name__, e))
+        rc = 1
         _s = {'skipped': True, 'skip_reason': 'fatal: %s' % e, 'run_at': '',
               'trading_date': '', 'sample_time': '', 'vix_map': {}, 'intraday_max': {},
               'tier_new': [], 'tier_pushed': [], 'ma_new': [], 'ma_pushed': [],
@@ -1706,4 +1772,4 @@ if __name__ == '__main__':
     finally:
         signal.alarm(0)
     _print_summary(_s)
-    sys.exit(0)
+    sys.exit(rc)
