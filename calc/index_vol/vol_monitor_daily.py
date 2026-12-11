@@ -35,8 +35,9 @@ import pandas as pd
 
 # ──────────────────────────── 配置 ────────────────────────────
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-OUTPUT_DIR = SCRIPT_DIR / "output"
+# 产物目录可由调用方指定（任务仓的 output 历史目录），否则落本模块下
+SCRIPT_DIR = Path(os.environ.get("INDEX_VOL_DIR") or Path(__file__).resolve().parent)
+OUTPUT_DIR = Path(os.environ.get("INDEX_VOL_OUT_DIR") or (SCRIPT_DIR / "output"))
 _AS_PATH = True
 def _pick_dir(env_key, *cands):
     """环境变量优先 → 候选目录探测 → 首个候选兜底。

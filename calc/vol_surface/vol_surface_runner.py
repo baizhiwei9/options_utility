@@ -24,7 +24,8 @@ from datetime import datetime
 from ..trading_day_check import is_trading_day
 
 # 确保工作目录正确
-os.chdir(os.path.dirname(os.path.abspath(__file__)))
+if not os.environ.get("CASE_OUT_DIR"):  # 任务仓调用时不动 cwd，产物由 CASE_OUT_DIR 指定
+    os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
 from .vol_surface_strategy import (
     init_vol_surface, format_signal_report, format_daily_report
@@ -34,7 +35,10 @@ from .vol_surface_data import fetch_all_vol_data
 # ── 波动率曲面独立通知（与交易策略完全隔离） ──
 # 凭据统一从 ~/.config/stock-dashboard/secrets.json 读取，缺失时跳过发送
 _LIB = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "_lib"))
+if not os.path.isdir(_LIB):  # 公开仓下没有任务仓的 _lib，跳过即可
+    _LIB = ""
 if _LIB not in sys.path:
+    if _LIB:
     sys.path.insert(0, _LIB)
 try:  # 由调用方注入（precious 的 case/_lib）；公开仓下退化为环境变量
     import app_secrets  # noqa: E402
