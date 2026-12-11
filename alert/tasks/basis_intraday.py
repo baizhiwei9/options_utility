@@ -12,6 +12,9 @@ from config.credentials import (TS_TOKEN, FEISHU_CHAT_ID, FEISHU_PRIVATE_USER_ID
 import os
 import sys
 import json
+import signal
+import threading
+import time
 import config.opt_store as _store
 import datetime
 
@@ -38,6 +41,72 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 # 监控品种
 MONITOR_SYMBOLS = ['IF', 'IC', 'IM']
+
+# ========== 硬预算 ==========
+# health_run 外层 300s 会整组 SIGKILL（rc=124），内部必须先收尾。
+# 2026-12-11 10:55 实测：data_hub 选源时 Tushare 探活 SSL 握手可卡数十秒，
+# 再叠加 akshare 指数日线 60s×重试，单轮轻松超过 300s。
+# 这里按 VIX 采样同款做法：单品种取数放 daemon 线程限时，超时只跳过本品种，
+# 下一档（盘中每 30 分钟）自动重试；整轮 SIGALRM 兜底优雅退出。
+_PROC_T0 = time.time()
+MAX_RUNTIME_SEC = int(os.environ.get('BASIS_MAX_RUNTIME', '240'))
+_BUDGET_RESERVE_SEC = 40.0   # 留给收尾（写告警状态 / 推送）
+_SYMBOL_MAX_SEC = 90.0       # 单品种上限：探活 + 指数日线一次 60s stall 仍能兜住
+_SYMBOL_MIN_SEC = 8.0        # 后面每个品种至少留这么多，别被第一个吃光
+
+
+class _BudgetExit(BaseException):
+    """SIGALRM 硬预算到点，走优雅收尾。
+
+    继承 BaseException：信号可能在 `_call_with_budget` 等待或品种循环的
+    `except Exception` 里触发，不能被普通异常分支吞掉当「取数失败」。
+    """
+
+
+def _on_alarm(signum, frame):   # noqa: ARG001
+    raise _BudgetExit()
+
+
+def _call_with_budget(fn, timeout, default=None, label=''):
+    """限时执行 fn；超时返回 default，后台 daemon 线程随进程一起收掉。
+
+    例外照常抛出（由调用方按原逻辑处理），只有「超时」被吞成 default。
+    """
+    if timeout <= 0:
+        return default
+    box = {}
+    done = threading.Event()
+
+    def _run():
+        try:
+            box['value'] = fn()
+        except BaseException as exc:   # noqa: BLE001
+            box['error'] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=_run, daemon=True).start()
+    if not done.wait(timeout):
+        print(f'  [预算] {label} 超过 {timeout:.0f}s 未返回，本轮跳过（下一档自动重试）')
+        return default
+    if 'error' in box:
+        raise box['error']
+    return box.get('value')
+
+
+def _per_symbol_timeout(remaining, symbols_left):
+    """下一个品种的取数预算（秒）；<=0 表示本轮已无预算。
+
+    等分剩余时间，并给后面每个品种保底 _SYMBOL_MIN_SEC，
+    避免第一个品种的探活/卡顿把整轮吃光；单品种再封顶 _SYMBOL_MAX_SEC。
+    """
+    if remaining <= 0 or symbols_left <= 0:
+        return 0.0
+    keep = _SYMBOL_MIN_SEC * max(symbols_left - 1, 0)
+    usable = remaining - keep
+    if usable <= 0:
+        return remaining
+    return min(_SYMBOL_MAX_SEC, max(_SYMBOL_MIN_SEC, usable))
 
 # 邮件配置（163 SMTP）
 EMAIL_CONFIG = {
@@ -166,7 +235,7 @@ def evaluate(pctile, today):
     return judge_all(BASIS_INTRADAY_RULES, {'basis_pct': [(asof, pctile)]}, today=today)
 
 
-def run():
+def _run_impl():
     now = datetime.datetime.now()
     today_str = now.strftime('%Y%m%d')
     run_time_str = now.strftime('%H:%M')
@@ -188,19 +257,31 @@ def run():
     alerted = load_alerted(today_str)
     new_alerts = []
     success_count = 0
-    
-    for sym in MONITOR_SYMBOLS:
+
+    # 取数截止线：给收尾（写状态 / 推送）留出预留时间
+    _deadline = _PROC_T0 + max(MAX_RUNTIME_SEC - _BUDGET_RESERVE_SEC, 60)
+
+    for _idx, sym in enumerate(MONITOR_SYMBOLS):
         cfg = BASIS_TARGETS[sym]
         name = cfg['name']
         print(f'\n检查 {sym} ({name})...')
-        
-        # 获取最近30天数据（用于最新基差）
+
+        # 单品种限时取数：探活 / index_daily 卡住时只跳过本品种
+        _to = _per_symbol_timeout(_deadline - time.time(),
+                                  len(MONITOR_SYMBOLS) - _idx)
+        if _to <= 0:
+            print('  [预算] 本轮取数时间已用尽，跳过（下一档自动重试）')
+            continue
         try:
-            fut, spot, basis, source, error = get_basis_daily(sym)
+            _res = _call_with_budget(lambda _s=sym: get_basis_daily(_s), _to,
+                                     default=None, label=f'{sym} 基差取数')
         except Exception as e:
             print(f'  [ERR] 数据获取异常: {e}')
             continue
-        
+        if _res is None:
+            continue
+        fut, spot, basis, source, error = _res
+
         if not basis:
             print(f'  [ERR] 无基差数据: {error}')
             continue
@@ -280,6 +361,28 @@ def run():
             print(f'  ❌ 邮件发送失败')
     else:
         print('  无触发，静默')
+
+
+def run():
+    """入口：整轮硬预算兜底，超时优雅收尾（不把 rc=124 留给 health_run）。"""
+    armed = False
+    try:
+        signal.signal(signal.SIGALRM, _on_alarm)
+        signal.alarm(MAX_RUNTIME_SEC)
+        armed = True
+    except Exception:                                      # noqa: BLE001
+        pass  # 非主线程 / 平台不支持时退化为纯 per-symbol 预算
+    try:
+        _run_impl()
+    except _BudgetExit:
+        print(f'\n[预算] 已到 {MAX_RUNTIME_SEC}s 硬预算，提前收尾；'
+              f'未完成品种下一档自动重试')
+    finally:
+        if armed:
+            try:
+                signal.alarm(0)
+            except Exception:                              # noqa: BLE001
+                pass
 
 
 if __name__ == '__main__':
