@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""盘中 VIX 采样：指数日线取数的硬预算与「下轮重试」语义。
+
+背景
+====
+2026-12-11 10:05 盘中采样 health_run 退出码 124：VIX / 期权采样已经落库，
+但 MA850/VWAP 的 5 条指数日线串行取数时，000300.SH 在 akshare 卡满 60s
+后重试，整轮超过 300s 被 SIGKILL。修复要点：
+
+  · 单次外部调用必须有硬预算，不能把整趟采样拖死；
+  · 超预算的那一路本轮置空，下一轮 15 分钟采样自动重试；
+  · 预算耗尽后不再发起新的指数请求。
+
+运行：
+    python -m unittest tests.test_vix_index_budget -v
+    # 或
+    python tests/test_vix_index_budget.py
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import time
+import types
+import unittest
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from alert.tasks import vix_alerts as va  # noqa: E402
+
+import pandas as pd  # noqa: E402
+
+
+def _fake_df(code):
+    return pd.DataFrame({
+        'trade_date': ['20261210'],
+        'close': [100.0],
+        'high': [101.0],
+        'low': [99.0],
+        'vol': [1234.0],
+    })
+
+
+class TestCallWithBudget(unittest.TestCase):
+    """daemon 线程预算：正常返回 / 超时放弃 / 异常兜底 / 零预算不发起。"""
+
+    def test_returns_within_budget(self):
+        self.assertEqual(va._call_with_budget(lambda: 42, 1.0), 42)
+
+    def test_timeout_returns_default_quickly(self):
+        t0 = time.time()
+        got = va._call_with_budget(
+            lambda: time.sleep(2.0) or 'late', 0.2, default='skip')
+        elapsed = time.time() - t0
+        self.assertEqual(got, 'skip')
+        self.assertLess(elapsed, 1.0, '超预算必须立刻返回，不能等后台线程')
+
+    def test_exception_returns_default(self):
+        def boom():
+            raise RuntimeError('source down')
+        self.assertIsNone(va._call_with_budget(boom, 1.0))
+
+    def test_zero_budget_does_not_call(self):
+        called = []
+        got = va._call_with_budget(
+            lambda: called.append(1) or 'x', 0, default='skip')
+        self.assertEqual(got, 'skip')
+        self.assertEqual(called, [])
+
+
+class TestFetchIndexBarsBudget(unittest.TestCase):
+    """_fetch_index_bars：单个指数卡住不拖垮整轮，预算耗尽即停。"""
+
+    def setUp(self):
+        self._saved_hub = sys.modules.get('data_hub')
+        self._saved_spot = va._fetch_index_spot_detail
+
+    def tearDown(self):
+        if self._saved_hub is not None:
+            sys.modules['data_hub'] = self._saved_hub
+        else:
+            sys.modules.pop('data_hub', None)
+        va._fetch_index_spot_detail = self._saved_spot
+
+    def _install_hub(self, fetch):
+        mod = types.ModuleType('data_hub')
+        mod.get_index_daily = fetch
+        sys.modules['data_hub'] = mod
+
+    def test_slow_index_skipped_others_succeed(self):
+        slow = {c for _, _, c in va.INDEXES}.pop()  # 取第一个指数当慢源
+
+        def fetch(ts_code=None, **kw):
+            if ts_code == slow:
+                time.sleep(2.0)
+            return _fake_df(ts_code)
+
+        va._fetch_index_spot_detail = lambda codes, em_df=None: {}
+        self._install_hub(fetch)
+
+        t0 = time.time()
+        bars = va._fetch_index_bars(deadline=time.time() + 3.0,
+                                    per_index_timeout=0.2)
+        elapsed = time.time() - t0
+
+        self.assertIsNone(bars[slow], '慢指数本轮应置空，等下一轮重试')
+        fast = [c for _, _, c in va.INDEXES if c != slow]
+        for c in fast:
+            self.assertIsNotNone(bars[c], f'{c} 不应被慢指数拖累')
+            self.assertEqual(bars[c]['close'], [100.0])
+        self.assertLess(elapsed, 1.5)
+
+    def test_budget_exhausted_stops_new_requests(self):
+        calls = []
+
+        def fetch(ts_code=None, **kw):
+            calls.append(ts_code)
+            time.sleep(0.2)
+            return _fake_df(ts_code)
+
+        va._fetch_index_spot_detail = lambda codes, em_df=None: {}
+        self._install_hub(fetch)
+
+        t0 = time.time()
+        bars = va._fetch_index_bars(deadline=time.time() + 0.3,
+                                    per_index_timeout=5.0)
+        elapsed = time.time() - t0
+
+        self.assertLess(len(calls), len(va.INDEXES),
+                        '预算耗尽后不应再发起新的指数请求')
+        self.assertTrue(any(d is None for d in bars.values()),
+                        '预算外未取到的指数应置空，等下一轮重试')
+        self.assertLess(elapsed, 1.2)
+
+    def test_no_deadline_keeps_old_behavior(self):
+        va._fetch_index_spot_detail = lambda codes, em_df=None: {}
+        self._install_hub(lambda ts_code=None, **kw: _fake_df(ts_code))
+
+        bars = va._fetch_index_bars()
+        self.assertEqual(len(bars), len(va.INDEXES))
+        self.assertTrue(all(d and d['close'] == [100.0] for d in bars.values()))
+
+
+if __name__ == '__main__':
+    unittest.main()

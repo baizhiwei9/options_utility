@@ -97,7 +97,8 @@ DATAHUB_DIR = os.path.dirname(_OPT_ROOT)
 VIX_TIERS = [30.0, 35.0, 40.0, 45.0]     # 盘中 VIX 最大值告警分档
 MA_WINDOW = 850                          # 850 日均线
 ALERT_TITLE = '杨康平顶底监控'
-MAX_RUNTIME_SEC = int(os.environ.get('VIX_SAMPLER_MAX_RUNTIME', '300'))  # 单次运行硬超时（可 env 覆盖，便于测试）
+MAX_RUNTIME_SEC = int(os.environ.get('VIX_SAMPLER_MAX_RUNTIME', '420'))  # 单次运行硬超时（可 env 覆盖，便于测试）
+INDEX_FETCH_BUDGET_SEC = int(os.environ.get('VIX_INDEX_FETCH_BUDGET', '120'))  # MA850/VWAP 日线取数预算（硬上限）
 MAX_STATE_DAYS = 60                      # state 只保留最近 60 个交易日
 LOG_MAX_BYTES = 2_000_000                # 日志超过 2MB 自动轮转（保留尾部）
 LOG_KEEP_LINES = 2000
@@ -1254,10 +1255,19 @@ def run(dry_run=False, once=False, state_path=None, tiers=None,
             _queue('vix_pct', body, 'orange', None, _ok_vp)
 
         # ========== 5) 指数日线 OHLCV（MA850 与 VWAP 带共用一次取数） ==========
+        # 这一档必须有独立硬预算：akshare 单次调用内部 60s 超时 + 重试，一路卡住
+        # 就能吃满整轮 health_run（曾导致 10:05 退出码 124，已取到的 VIX 白跑）。
+        # 预算内取不到的指数本轮置空，15 分钟后的下一次采样自然重试。
         bars = {}
         if not (skip_ma and skip_vwap):
+            _index_deadline = time.time() + max(INDEX_FETCH_BUDGET_SEC, 10)
             try:
-                bars = yva._fetch_index_bars()
+                bars = yva._fetch_index_bars(deadline=_index_deadline)
+                _missing_idx = [d['name'] for d in bars.values()
+                                if not d] if bars else []
+                if _missing_idx:
+                    _log('[fetch] 指数日线本轮未取到：%s（下轮自动重试）'
+                         % ','.join(_missing_idx))
             except Exception as e:  # noqa
                 bars = {}
                 summary['errors'].append('指数日线获取失败: %s: %s'
