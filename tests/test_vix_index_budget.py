@@ -31,6 +31,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from alert.tasks import vix_alerts as va  # noqa: E402
+from alert.tasks import vix as vix_task  # noqa: E402
 
 import pandas as pd  # noqa: E402
 
@@ -143,6 +144,34 @@ class TestFetchIndexBarsBudget(unittest.TestCase):
         bars = va._fetch_index_bars()
         self.assertEqual(len(bars), len(va.INDEXES))
         self.assertTrue(all(d and d['close'] == [100.0] for d in bars.values()))
+
+
+class TestMissingIndexNames(unittest.TestCase):
+    """缺失指数名要从 INDEXES 清单映射，绝不能对 None 下标。
+
+    回归：曾写成 `[d['name'] for d in bars.values() if not d]`，None 也满足
+    `not d`，于是 None['name'] 抛 TypeError，被外层当成「指数日线获取失败」，
+    bars 被清空，MA850/VWAP 告警整轮丢失（2026-12-11 10:15 实跑复现）。
+    """
+
+    INDEXES = [('300ETF', '沪深300', '000300.SH'),
+               ('500ETF', '中证500', '000905.SH')]
+
+    def test_only_none_values_are_reported(self):
+        bars = {'000300.SH': None,
+                '000905.SH': {'name': '中证500'}}
+        self.assertEqual(
+            vix_task._missing_index_names(bars, self.INDEXES), ['沪深300'])
+
+    def test_empty_bars_reports_all(self):
+        self.assertEqual(
+            vix_task._missing_index_names({}, self.INDEXES),
+            ['沪深300', '中证500'])
+
+    def test_none_bars_does_not_raise(self):
+        self.assertEqual(
+            vix_task._missing_index_names(None, self.INDEXES),
+            ['沪深300', '中证500'])
 
 
 if __name__ == '__main__':

@@ -372,6 +372,17 @@ def _mk_entry(e, level, retries=0):
     }
 
 
+def _missing_index_names(bars, indexes):
+    """本轮日线未取到的指数名（bars 来自 vix_alerts._fetch_index_bars）。
+
+    bars 的 value 为 None 表示该指数被预算跳过或取数失败；名称要从原 INDEXES
+    清单取，**不能对 None 下标**——否则 TypeError 会把整段日线结果误判为失败，
+    MA850/VWAP 告警随之整轮丢失。
+    """
+    bars = bars or {}
+    return [name for _, name, code in (indexes or []) if not bars.get(code)]
+
+
 def _fetch_vix_with_fallback(keys, td_compact, deadline, budget):
     """L1(实时链，含单指数退避重试) → L2(日频链) → L3(本地缓存) → L4(missing)。
 
@@ -1265,8 +1276,7 @@ def run(dry_run=False, once=False, state_path=None, tiers=None,
                                   t0 + MAX_RUNTIME_SEC - 30)
             try:
                 bars = yva._fetch_index_bars(deadline=_index_deadline)
-                _missing_idx = [d['name'] for d in bars.values()
-                                if not d] if bars else []
+                _missing_idx = _missing_index_names(bars, yva.INDEXES)
                 if _missing_idx:
                     _log('[fetch] 指数日线本轮未取到：%s（下轮自动重试）'
                          % ','.join(_missing_idx))
