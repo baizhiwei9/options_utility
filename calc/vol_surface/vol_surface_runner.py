@@ -37,8 +37,7 @@ from .vol_surface_data import fetch_all_vol_data
 _LIB = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "_lib"))
 if not os.path.isdir(_LIB):  # 公开仓下没有任务仓的 _lib，跳过即可
     _LIB = ""
-if _LIB not in sys.path:
-    if _LIB:
+if _LIB and _LIB not in sys.path:
     sys.path.insert(0, _LIB)
 try:  # 由调用方注入（precious 的 case/_lib）；公开仓下退化为环境变量
     import app_secrets  # noqa: E402
