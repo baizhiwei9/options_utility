@@ -175,7 +175,8 @@ pct = rh.percentile("KC50", "gex_strength", recs[0]["gex"]["strength"])  # 252 �
 | `TODATE` | `—` | `calc/us/index_fetch.py` |
 | `TOP_BOTTOM_DATA_ROOT` | `'/Coze/Drive/蓁宝/所有对话/主对话/output'` | `deriv_v2.py`, `topbottom_v2.py` |
 | `TS_TOKEN` | `""` | `deriv_src.py`, `deriv_v2.py` |
-| `VIX_SAMPLER_MAX_RUNTIME` | `'300'` | `alert/tasks/vix.py` |
+| `VIX_INDEX_FETCH_BUDGET` | `'120'` | `alert/tasks/vix.py` |
+| `VIX_SAMPLER_MAX_RUNTIME` | `'420'` | `alert/tasks/vix.py` |
 | `VIX_SAMPLER_NO_DEDUP` | `''` | `alert/tasks/vix.py` |
 | `VIX_TIME_BUDGET` | `'150'` | `alert/tasks/bottom_redline.py` |
 | `WITH_MO` | `—` | `calc/skew_backfill.py` |
