@@ -209,12 +209,14 @@ def _fetch_level0_datahub(symbol, cfg, start_date=None, end_date=None):
     try:
         import sys as _sys
         import os as _os
+        # 兄弟目录（data_hub / ak_data）补进 sys.path，别依赖宿主恰好配置好 PYTHONPATH
         _root = _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+        if _root not in _sys.path:
+            _sys.path.insert(0, _root)
         from data_hub.collectors.futures.futures_main_daily import get_futures_main_daily
         from data_hub.collectors.stocks.index_daily import get_index_daily
-        from data_hub.core.private_edb import bond_yield as get_bond_yield
     except Exception as _e:                       # noqa: BLE001
-        return None, None, f'data_hub 不可用: {str(_e)[:60]}'
+        return None, None, f'data_hub 不可用: {_e}'
 
     # ① 期货主力连续日线
     fut_symbol = cfg['futures_symbol'] + '0'
@@ -222,7 +224,7 @@ def _fetch_level0_datahub(symbol, cfg, start_date=None, end_date=None):
         df_fut = get_futures_main_daily(symbol=fut_symbol,
                                         start_date=start_date, end_date=end_date)
     except Exception as _e:                       # noqa: BLE001
-        return None, None, f'data_hub 期货异常: {str(_e)[:60]}'
+        return None, None, f'data_hub 期货异常: {_e}'
     if df_fut is None or len(df_fut) == 0:
         return None, None, 'data_hub 期货返回空'
     fut_data = {}
@@ -242,7 +244,7 @@ def _fetch_level0_datahub(symbol, cfg, start_date=None, end_date=None):
             df_spot = get_index_daily(ts_code=f'{code}.{market}',
                                       start_date=start_date, end_date=end_date)
         except Exception as _e:                   # noqa: BLE001
-            return None, None, f'data_hub 指数异常: {str(_e)[:60]}'
+            return None, None, f'data_hub 指数异常: {_e}'
         if df_spot is None or len(df_spot) == 0:
             return None, None, 'data_hub 指数返回空'
         for _, row in df_spot.iterrows():
@@ -251,10 +253,21 @@ def _fetch_level0_datahub(symbol, cfg, start_date=None, end_date=None):
         # 中债国债收益率曲线：spot_symbol 直接是期限列名（T→10年 / TF→5年 / TS→1年 / TL→30年）
         # 2026-11-18：data_hub get_bond_yield 已修好 start_date/end_date 透传，国债基差正式走 L0。
         term = spot_symbol
+        # bond 桥按需导入：private_edb（2026-12-10+）优先，旧版 data_hub 退回
+        # collectors.bond.interest_rate。只影响国债分支，股指 L0 不再跟着陪葬。
+        try:
+            from data_hub.core.private_edb import bond_yield as get_bond_yield
+        except Exception as _e_new:               # noqa: BLE001
+            try:
+                from data_hub.collectors.bond.interest_rate import get_bond_yield
+            except Exception as _e_old:           # noqa: BLE001
+                return None, None, (
+                    f'data_hub 国债桥不可用: private_edb={_e_new}; '
+                    f'interest_rate={_e_old}')
         try:
             df_bond = get_bond_yield(start_date=start_date, end_date=end_date)
         except Exception as _e:                   # noqa: BLE001
-            return None, None, f'data_hub 国债异常: {str(_e)[:60]}'
+            return None, None, f'data_hub 国债异常: {_e}'
         if df_bond is None or len(df_bond) == 0:
             return None, None, 'data_hub 国债返回空'
         df_bond = df_bond[df_bond['曲线名称'].astype(str).str.contains('国债', na=False)]

@@ -1069,17 +1069,20 @@ def redline_11_pcr_count(trade_date, sentiment_data):
 # 红线#7 / #12 的 EDB 取数（2026-11-18 新增）
 # ------------------------------------------------------------
 _EDB_MEMO = {}
+#: 只在取数抛异常时记原因；空序列算「真的没数据」，不算不可用。
+_EDB_ERRORS = {}
 
 
 def _edb_series(code):
-    """从 data_hub EDB 取一条序列，返回 pandas.Series（按日期升序）。
+    """从私有 EDB 取一条序列，返回 pandas.Series（按日期升序）。
 
-    失败一律返回 None，由调用方判 has_data=False —— EDB 打不开（例如
-    EDB_DB_PATH 指向的库不可写）不该拖垮整条顶底链路。进程内 memo 缓存。
+    失败返回 None 且不拖垮整条顶底链路；但**只有成功结果进 memo**——
+    依赖/库临时不可用不能永久缓存成「没有数据」，否则一次启动失败会让
+    红线在进程生命周期内一直静默缺席。异常原因留在 ``_EDB_ERRORS`` 供上层
+    区分「不可用」和「数据缺失」。
     """
     if code in _EDB_MEMO:
         return _EDB_MEMO[code]
-    out = None
     try:
         import pandas as _pd
         from data_hub.core.private_edb import get_series
@@ -1092,11 +1095,23 @@ def _edb_series(code):
                     index=_pd.to_datetime(df['date']),
                 ).dropna().sort_index()
                 if len(s):
-                    out = s
-    except Exception as _e:
-        print(f"    [WARN] EDB {code} 取数失败: {type(_e).__name__}: {_e}")
-    _EDB_MEMO[code] = out
-    return out
+                    _EDB_MEMO[code] = s
+                    _EDB_ERRORS.pop(code, None)
+                    return s
+    except Exception as _e:                       # noqa: BLE001
+        _EDB_ERRORS[code] = f"{type(_e).__name__}: {_e}"
+        print(f"    [WARN] EDB {code} 取数失败: {_EDB_ERRORS[code]}")
+        return None
+    _EDB_ERRORS.pop(code, None)                   # 返回空序列：数据缺失
+    return None
+
+
+def _edb_missing_detail(label, code):
+    """红线 detail：把「依赖/库不可用」与「确实没数据」分开写。"""
+    reason = _EDB_ERRORS.get(code)
+    if reason:
+        return f'{label}数据不可用（{reason}）'
+    return f'{label}数据不可用'
 
 
 def redline_7_macro_policy(trade_date):
@@ -1119,10 +1134,12 @@ def redline_7_macro_policy(trade_date):
         mlf = _edb_series('LIQ.CN.MLF')
 
         if cpi is None or not len(cpi):
-            result['detail'] = 'CPI数据不可用'
+            result['detail'] = _edb_missing_detail('CPI', 'CN.CPI.YOY')
+            result['unavailable_reason'] = _EDB_ERRORS.get('CN.CPI.YOY', '')
             return result
         if mlf is None or not len(mlf):
-            result['detail'] = 'MLF数据不可用'
+            result['detail'] = _edb_missing_detail('MLF', 'LIQ.CN.MLF')
+            result['unavailable_reason'] = _EDB_ERRORS.get('LIQ.CN.MLF', '')
             return result
 
         cpi_v = float(cpi.iloc[-1])
