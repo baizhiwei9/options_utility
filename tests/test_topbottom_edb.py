@@ -35,6 +35,24 @@ def test_failure_is_retried_not_memoized(tb, monkeypatch):
     assert "PrivateDomainMissing" in tb._EDB_ERRORS["CN.CPI.YOY"]
 
 
+def test_empty_result_is_memoized(tb, monkeypatch):
+    """空序列是「数据缺失」不是临时失败，缓存后不再反复打 EDB。"""
+    import data_hub.core.private_edb as pedb
+
+    calls = {"n": 0}
+
+    def empty(code):
+        calls["n"] += 1
+        return pd.DataFrame(columns=["date", "value"])
+
+    monkeypatch.setattr(pedb, "get_series", empty)
+    assert tb._edb_series("MISSING.SERIES") is None
+    assert tb._edb_series("MISSING.SERIES") is None
+    assert calls["n"] == 1
+    assert "MISSING.SERIES" in tb._EDB_MEMO
+    assert tb._EDB_MEMO["MISSING.SERIES"] is None
+
+
 def test_success_is_cached_and_clears_error(tb, monkeypatch):
     import data_hub.core.private_edb as pedb
 
@@ -59,9 +77,19 @@ def test_redline_detail_distinguishes_unavailable(tb, monkeypatch):
 
 
 def test_bond_bridge_import_is_branch_local():
-    """bond 桥必须挪进国债分支；顶层 try 只留 futures/index。"""
+    """bond 桥只在国债分支按需加载；顶层 try 只留 futures/index。
+
+    #57 之后 import 挪进 _bond_yield_with_fallback（调用期回退），
+    本用例锁住「函数顶部不能出现 bond import」和「国债分支确实调用它」。
+    """
     src = (ROOT / "calc" / "basis.py").read_text(encoding="utf-8")
     fn_src = src[src.index("def _fetch_level0_datahub(symbol, cfg"):]
     bond_idx = fn_src.index("elif cfg['category'] == '国债'")
-    bridge_idx = fn_src.index("from data_hub.core.private_edb import bond_yield")
-    assert bridge_idx > bond_idx, "bond 桥又跑回函数顶部的公共 try 里了"
+    call_idx = fn_src.index("_bond_yield_with_fallback(")
+    assert call_idx > bond_idx, "国债桥又跑回函数顶部的公共 try 里了"
+
+    head = src[:src.index("def _bond_yield_with_fallback(")]
+    assert "from data_hub.core.private_edb import bond_yield" not in head, \
+        "private_edb 的 bond_yield 不应在模块顶层 import"
+    helper = src[src.index("def _bond_yield_with_fallback("):]
+    assert "from data_hub.core.private_edb import bond_yield" in helper

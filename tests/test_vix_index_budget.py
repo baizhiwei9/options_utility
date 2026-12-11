@@ -174,5 +174,31 @@ class TestMissingIndexNames(unittest.TestCase):
             ['沪深300', '中证500'])
 
 
+class TestDataGapExitCode(unittest.TestCase):
+    """日线全缺不能只写日志：要进 errors 并让进程非 0。
+
+    回归（#57）：预算把 5 个指数全砍掉时，errors 为空、rc=0，health_run
+    把 MA850/VWAP 的静默停摆记成成功并清零失败连败。
+    """
+
+    IDX = [('300ETF', '沪深300', '000300.SH'),
+           ('500ETF', '中证500', '000905.SH')]
+
+    def test_all_missing_is_gap(self):
+        self.assertTrue(vix_task._index_bars_all_missing(
+            ['沪深300', '中证500'], self.IDX))
+
+    def test_partial_missing_is_not_gap(self):
+        self.assertFalse(vix_task._index_bars_all_missing(['沪深300'], self.IDX))
+
+    def test_empty_index_list_is_not_gap(self):
+        self.assertFalse(vix_task._index_bars_all_missing([], []))
+
+    def test_exit_code_maps_data_gap_to_nonzero(self):
+        self.assertEqual(vix_task._summary_exit_code({'data_gap': True}), 2)
+        self.assertEqual(vix_task._summary_exit_code({'data_gap': False}), 0)
+        self.assertEqual(vix_task._summary_exit_code(None), 0)
+
+
 if __name__ == '__main__':
     unittest.main()

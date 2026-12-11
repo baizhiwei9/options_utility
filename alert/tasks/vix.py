@@ -383,6 +383,20 @@ def _missing_index_names(bars, indexes):
     return [name for _, name, code in (indexes or []) if not bars.get(code)]
 
 
+def _index_bars_all_missing(missing_names, indexes):
+    """本轮指数日线是否「一个都没取到」。
+
+    只有全缺才算 data_gap：部分缺失仍可对已取到的指数判 MA850/VWAP，
+    下一轮补样例即可，不必把整轮标成失败。
+    """
+    return bool(indexes) and len(missing_names or []) >= len(indexes)
+
+
+def _summary_exit_code(summary):
+    """把 run() 摘要映射成进程退出码（0 成功 / 2 数据缺口）。"""
+    return 2 if (summary or {}).get('data_gap') else 0
+
+
 def _fetch_vix_with_fallback(keys, td_compact, deadline, budget):
     """L1(实时链，含单指数退避重试) → L2(日频链) → L3(本地缓存) → L4(missing)。
 
@@ -867,6 +881,9 @@ def run(dry_run=False, once=False, state_path=None, tiers=None,
         'vwap_snapshots': {}, 'vwap_hits': [], 'vwap_new': [],
         'vwap_skipped': [], 'vwap_baseline_only': False,
         'vwap_rows_written': 0, 'vwap_events_pushed': [],
+        # 指数日线全缺（预算耗尽/取数失败）→ 本轮 MA850/VWAP 实际没跑，
+        # __main__ 据此返回非 0，health_run 不会把静默停摆记成成功。
+        'data_gap': False,
     }
 
     # ---------- 交易时段判断 ----------
@@ -1341,8 +1358,17 @@ def run(dry_run=False, once=False, state_path=None, tiers=None,
                 if _missing_idx:
                     _log('[fetch] 指数日线本轮未取到：%s（下轮自动重试）'
                          % ','.join(_missing_idx))
+                    if _index_bars_all_missing(_missing_idx, yva.INDEXES):
+                        # 全缺 = 本轮 MA850/VWAP 根本没数据可判，属于数据缺口，
+                        # 不能只留一行日志然后 rc=0（health_run 会把静默停摆
+                        # 当成成功并清零失败连败）。
+                        summary['data_gap'] = True
+                        summary['errors'].append(
+                            '指数日线全部缺失（预算耗尽或取数失败）：%s'
+                            % ','.join(_missing_idx))
             except Exception as e:  # noqa
                 bars = {}
+                summary['data_gap'] = True
                 summary['errors'].append('指数日线获取失败: %s: %s'
                                          % (type(e).__name__, e))
 
@@ -1772,4 +1798,5 @@ if __name__ == '__main__':
     finally:
         signal.alarm(0)
     _print_summary(_s)
+    rc = max(rc, _summary_exit_code(_s))
     sys.exit(rc)
