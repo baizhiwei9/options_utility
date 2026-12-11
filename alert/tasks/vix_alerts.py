@@ -44,6 +44,8 @@ _OPT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 import re
 import sys
 import json
+import threading
+import time
 from alert.trigger import trigger  # noqa: E402
 from alert.engine import judge_all  # noqa: E402
 from alert.rules import VIX_ALERT_RULES  # noqa: E402
@@ -310,8 +312,62 @@ def _fetch_index_spot_detail(codes, em_df=None):
     return out
 
 
-def _fetch_index_bars(em_df=None):
+def _call_with_budget(fn, timeout, default=None, label=''):
+    """在 timeout 秒内等待 fn()，超时/异常都返回 default。
+
+    为什么要这层
+    ────────────
+    data_hub 对 akshare 单次调用已有 60s 超时 + 重试，一次卡住最长约 2 分钟；
+    而盘中采样整轮又被 health_run（300s）和 signal.alarm 双重硬性封顶。
+    只要有一个指数日线卡住，进程就会在取完 VIX 之后被整组杀掉，MA850 /
+    VWAP 告警全部丢失，还会多出一封 124 失败提醒。
+
+    这里把单次外部调用放进 **daemon 线程**，主线程按预算等待：
+      · 预算内完成 → 返回结果；
+      · 超预算 → 立刻返回 default，不等后台线程（daemon 不阻塞进程退出）；
+      · 抛异常 → 返回 default，与「取不到」同语义。
+    本轮跳过的那一路，15 分钟后的下一次采样会自然重试（异步重试）。
+    """
+    if timeout is not None and timeout <= 0:
+        return default
+    box, done = {}, threading.Event()
+
+    def _run():
+        try:
+            box['value'] = fn()
+        except BaseException as e:  # 后台线程不能把异常抛回主线程
+            box['error'] = e
+        finally:
+            done.set()
+
+    t = threading.Thread(target=_run,
+                         name='fetch-budget:%s' % (label or 'call'),
+                         daemon=True)
+    t.start()
+    if not done.wait(timeout):
+        print(f"  [vix_alerts] {label or '取数'} 超过 {timeout:.1f}s 未返回，"
+              f"本轮跳过（下轮自动重试）")
+        return default
+    if 'error' in box:
+        print(f"  [vix_alerts] {label or '取数'} 失败：{box['error']}")
+        return default
+    return box.get('value', default)
+
+
+def _remaining(deadline):
+    """距绝对截止时间还剩多少秒；未给 deadline 时返回 None（不限制）。"""
+    if deadline is None:
+        return None
+    return deadline - time.time()
+
+
+def _fetch_index_bars(em_df=None, deadline=None, per_index_timeout=25.0):
     """五指数日线 OHLCV + 当日实时快照（data_hub 统一接口，一次取全）。
+
+    deadline：绝对时间戳（time.time() 口径）。传给本函数后：
+      · 指数实时快照最多占用剩余预算（上限 60s）；
+      · 每个指数的日线调用最多 per_index_timeout 秒；
+      · 预算耗尽立即停止，**不再阻塞后续指数/告警**，缺失项下一轮采样重试。
 
     Returns: {code: {
         'key','name','code',
@@ -323,15 +379,37 @@ def _fetch_index_bars(em_df=None):
     from data_hub import get_index_daily
     today = datetime.now().strftime('%Y%m%d')
     start = (datetime.now() - timedelta(days=MA_WINDOW * 2)).strftime('%Y%m%d')
-    spot_map = _fetch_index_spot_detail([c for _, _, c in INDEXES], em_df=em_df)
+
+    # 实时快照也要限时：akshare index_spot 实测可卡 40s+，不能让它吃掉日线预算。
+    _rem = _remaining(deadline)
+    spot_timeout = None if _rem is None else max(0.0, min(60.0, _rem))
+    if spot_timeout is not None and spot_timeout <= 0:
+        spot_map = {}
+    else:
+        spot_map = _call_with_budget(
+            lambda: _fetch_index_spot_detail([c for _, _, c in INDEXES],
+                                             em_df=em_df),
+            spot_timeout, default={}, label='指数实时快照') or {}
 
     out = {}
     for key, name, code in INDEXES:
+        _rem = _remaining(deadline)
+        if _rem is not None and _rem <= 0:
+            print(f"  [vix_alerts] 日线取数预算已用完，{name}({code}) 本轮跳过"
+                  f"（下轮自动重试）")
+            out[code] = None
+            continue
+        timeout = per_index_timeout if _rem is None else min(per_index_timeout, _rem)
+
+        def _load(_code=code):
+            return get_index_daily(ts_code=_code, start_date=start, end_date=today)
+
+        df = _call_with_budget(_load, timeout, default=None,
+                               label=f'{name}({code}) 日线')
+        if df is None or len(df) == 0:
+            out[code] = None
+            continue
         try:
-            df = get_index_daily(ts_code=code, start_date=start, end_date=today)
-            if df is None or len(df) == 0:
-                out[code] = None
-                continue
             df = df.sort_values('trade_date')
             cols = set(df.columns)
             dates = [str(x).replace('-', '') for x in df['trade_date'].tolist()]
@@ -354,7 +432,7 @@ def _fetch_index_bars(em_df=None):
                          'close': closes, 'volume': vols,
                          'spot': spot_map.get(code)}
         except Exception as e:  # noqa
-            print(f"  [vix_alerts] {name}({code}) 日线获取失败：{e}")
+            print(f"  [vix_alerts] {name}({code}) 日线解析失败：{e}")
             out[code] = None
     return out
 
