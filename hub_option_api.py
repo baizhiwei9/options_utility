@@ -265,16 +265,38 @@ def _resolve_trade_dates(start_date: str, end_date: str) -> List[str]:
 # ================================================================
 def fetch_index_daily(ts_code: str = None, ts_code_list: List[str] = None,
                       trade_date: str = None, start_date: str = None,
-                      end_date: str = None, lookback: int = None, **kwargs):
+                      end_date: str = None, lookback: int = None,
+                      source_priority: List[str] = None,
+                      per_call_timeout: float = None,
+                      max_retries: int = None, **kwargs):
     """指数日线统一走 data_hub.collectors.stocks.index_daily.get_index_daily。
 
     签名与 data_hub 一致，返回 DataFrame（单只）或 Dict[str, DataFrame]（批量）。
+    传 source_priority 时直连采集器，可为单次调用设硬超时/重试次数，并关闭
+    Tushare 首次随机抖动（有整体截止时间的定时任务不能把预算耗在抖动上）。
     """
-    from data_hub.collectors.stocks.index_daily import get_index_daily
-    return get_index_daily(
+    if source_priority is None:
+        from data_hub.collectors.stocks.index_daily import get_index_daily
+        return get_index_daily(
+            ts_code=ts_code, ts_code_list=ts_code_list, trade_date=trade_date,
+            start_date=start_date, end_date=end_date, lookback=lookback, **kwargs,
+        )
+    from data_hub.collectors.stocks.index_daily import IndexDailyCollector
+    from data_hub.core.config import TIMEOUT_CONFIG
+    TIMEOUT_CONFIG.tushare_initial_jitter_min = 0.0
+    TIMEOUT_CONFIG.tushare_initial_jitter_max = 0.0
+    collector = IndexDailyCollector(source_priority=list(source_priority))
+    if per_call_timeout is not None:
+        collector.per_call_timeout_override = float(per_call_timeout)
+    if max_retries is not None:
+        collector.max_retries_override = int(max_retries)
+    result = collector.collect(
         ts_code=ts_code, ts_code_list=ts_code_list, trade_date=trade_date,
         start_date=start_date, end_date=end_date, lookback=lookback, **kwargs,
     )
+    if result.success and result.data is not None:
+        return result.data
+    return {} if (ts_code_list or (trade_date and not ts_code)) else pd.DataFrame()
 
 
 def fetch_index_dailybasic(ts_code: str = None, trade_date: str = None,
@@ -309,6 +331,9 @@ def fetch_index_dailybasic(ts_code: str = None, trade_date: str = None,
 # 期货行情
 # ================================================================
 def fetch_fut_daily(ts_code: str, start_date: str = None, end_date: str = None,
+                    source_priority: List[str] = None,
+                    per_call_timeout: float = None,
+                    max_retries: int = None,
                     **kwargs) -> pd.DataFrame:
     """期货合约日线（统一走 data_hub.collectors.futures.futures_contract_daily）。
 
@@ -319,14 +344,32 @@ def fetch_fut_daily(ts_code: str, start_date: str = None, end_date: str = None,
 
     Args:
         ts_code: 合约代码，'IF2609' 或 'IF2609.CFX' 均可
+        source_priority: 传值时直连采集器并支持硬超时/重试控制（同 fetch_index_daily）
     """
-    from data_hub.collectors.futures.futures_contract_daily import (
-        get_futures_contract_daily,
-    )
     try:
-        df = get_futures_contract_daily(
-            contract=ts_code, start_date=start_date, end_date=end_date, **kwargs
-        )
+        if source_priority is None:
+            from data_hub.collectors.futures.futures_contract_daily import (
+                get_futures_contract_daily,
+            )
+            df = get_futures_contract_daily(
+                contract=ts_code, start_date=start_date, end_date=end_date, **kwargs
+            )
+        else:
+            from data_hub.collectors.futures.futures_contract_daily import (
+                FuturesContractDailyCollector,
+            )
+            from data_hub.core.config import TIMEOUT_CONFIG
+            TIMEOUT_CONFIG.tushare_initial_jitter_min = 0.0
+            TIMEOUT_CONFIG.tushare_initial_jitter_max = 0.0
+            collector = FuturesContractDailyCollector(source_priority=list(source_priority))
+            if per_call_timeout is not None:
+                collector.per_call_timeout_override = float(per_call_timeout)
+            if max_retries is not None:
+                collector.max_retries_override = int(max_retries)
+            result = collector.collect(
+                contract=ts_code, start_date=start_date, end_date=end_date
+            )
+            df = result.data if (result.success and result.data is not None) else None
     except Exception as e:
         print(f"    ❌ [hub] fut_daily({ts_code}) 失败: {e}")
         return pd.DataFrame()
