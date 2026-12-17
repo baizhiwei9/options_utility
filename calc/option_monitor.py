@@ -353,12 +353,16 @@ def get_spot_price(code, exchange, trade_date, underlying_code=None):
                 from hub_option_api import fetch_index_daily
                 if exact:
                     df = fetch_index_daily(ts_code=f"{underlying_code}.SH",
-                                           start_date=date_tag, end_date=date_tag)
+                                           start_date=date_tag, end_date=date_tag,
+                                           source_priority=['tushare', 'baostock', 'axdata', 'web'],
+                                           per_call_timeout=8, max_retries=0)
                 else:
                     start = (datetime.datetime.strptime(date_tag, '%Y%m%d')
                              - timedelta(days=10)).strftime('%Y%m%d')
                     df = fetch_index_daily(ts_code=f"{underlying_code}.SH",
-                                           start_date=start, end_date=date_tag)
+                                           start_date=start, end_date=date_tag,
+                                           source_priority=['tushare', 'baostock', 'axdata', 'web'],
+                                           per_call_timeout=8, max_retries=0)
                 if df is not None and len(df) > 0:
                     return float(df.sort_values('trade_date',
                                                 ascending=False).iloc[0]['close'])
@@ -1866,7 +1870,8 @@ def calc_ev(contracts, spot_price, trade_date, r=0.02):
 
 def calc_basis(trade_date):
     """计算IF/IC/IM升贴水
-    数据源优先级: akshare(主) -> tushare(备)
+    数据源优先级: data_hub Tushare(主) -> baostock/axdata/web(备)；
+    每个请求硬超时+0重试，不走无超时的直连 akshare（曾卡死整条任务）。
     返回: (rows, missing_products)
       - rows: 升贴水数据列表
       - missing_products: 数据缺失的品种列表
@@ -1879,24 +1884,19 @@ def calc_basis(trade_date):
     for p, info in BASIS_PRODUCTS.items():
         # ---- Step 1: 获取现货数据 ----
         spot = {}
-        # 优先 akshare
         try:
-            spot = _get_spot_akshare(info['idx'], start, end)
+            from hub_option_api import fetch_index_daily
+            sdf = fetch_index_daily(
+                ts_code=info['idx'], start_date=start, end_date=end,
+                source_priority=['tushare', 'baostock', 'axdata', 'web'],
+                per_call_timeout=8, max_retries=0,
+            )
+            if sdf is not None and not sdf.empty:
+                sdf = sdf.sort_values('trade_date').reset_index(drop=True)
+                sdf['trade_date'] = sdf['trade_date'].astype(str)
+                spot = dict(zip(sdf['trade_date'], sdf['close']))
         except Exception:
-            spot = {}
-
-        # akshare 失败则降级 data_hub 指数日线
-        if not spot:
-            try:
-                time.sleep(API_SLEEP)
-                from hub_option_api import fetch_index_daily
-                sdf = fetch_index_daily(ts_code=info['idx'], start_date=start, end_date=end)
-                if sdf is not None and not sdf.empty:
-                    sdf = sdf.sort_values('trade_date').reset_index(drop=True)
-                    sdf['trade_date'] = sdf['trade_date'].astype(str)
-                    spot = dict(zip(sdf['trade_date'], sdf['close']))
-            except Exception:
-                pass
+            pass
 
         if not spot:
             missing_products.append(p)
@@ -1915,26 +1915,21 @@ def calc_basis(trade_date):
         fut = {}
         for ym in sorted(needed):
             df = None
-            # 优先 akshare
             try:
-                df = _get_futures_akshare(p, ym, start, end)
+                tc = f'{p}{ym[2:]}.CFX'
+                tdf = fetch_fut_daily(
+                    tc, start_date=start, end_date=end,
+                    source_priority=['tushare', 'web'],
+                    per_call_timeout=8, max_retries=0,
+                )
+                if tdf is not None and len(tdf) > 0:
+                    tdf = tdf.sort_values('trade_date').reset_index(drop=True)
+                    tdf['trade_date'] = tdf['trade_date'].astype(str)
+                    # 列名对齐
+                    tdf = tdf.rename(columns={'trade_date': 'date', 'vol': 'volume'})
+                    df = tdf
             except Exception:
-                df = None
-
-            # akshare 失败则降级 tushare
-            if df is None or len(df) == 0:
-                try:
-                    tc = f'{p}{ym[2:]}.CFX'
-                    time.sleep(API_SLEEP)
-                    tdf = fetch_fut_daily(tc, start_date=start, end_date=end)
-                    if tdf is not None and len(tdf) > 0:
-                        tdf = tdf.sort_values('trade_date').reset_index(drop=True)
-                        tdf['trade_date'] = tdf['trade_date'].astype(str)
-                        # 列名对齐
-                        tdf = tdf.rename(columns={'trade_date': 'date', 'vol': 'volume'})
-                        df = tdf
-                except Exception:
-                    pass
+                pass
 
             if df is not None and len(df) > 0:
                 fut[ym] = df
