@@ -142,11 +142,12 @@ def _pcr_frame(sub: pd.DataFrame, col: str,
                          aggfunc='sum', fill_value=0)
            .reindex(columns=['C', 'P'], fill_value=0))
     piv = piv.rename(columns={'C': f'call_{col}', 'P': f'put_{col}'}).sort_index()
-    piv['pcr'] = (piv[f'put_{col}'] / piv[f'call_{col}'].replace(0, pd.NA)).astype(float)
+    # pandas 3 下 pd.NA 经除法后是 NAType，直接 astype(float) 会 TypeError；用 NaN 表示除零
+    piv['pcr'] = (piv[f'put_{col}'] / piv[f'call_{col}'].replace(0, float('nan'))).astype(float)
     # 5 日累计：先加总再相除（与 pcr.py 平滑口径一致）
     c5 = piv[f'call_{col}'].rolling(SMOOTH_DAYS, min_periods=MIN_SMOOTH_DAYS).sum()
     p5 = piv[f'put_{col}'].rolling(SMOOTH_DAYS, min_periods=MIN_SMOOTH_DAYS).sum()
-    piv['pcr_5d'] = (p5 / c5.replace(0, pd.NA)).astype(float)
+    piv['pcr_5d'] = (p5 / c5.replace(0, float('nan'))).astype(float)
     return piv
 
 
