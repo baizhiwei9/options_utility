@@ -5,6 +5,21 @@
 - 方法: Breeden-Litzenberger 蝶式价差法 → 风险中性概率分布 P(S_T)
 - 输出: 各档位 EV 对比表 + 文字解读
 """
+import os as _cred_os, sys as _cred_sys
+_cd = _cred_os.path.dirname(_cred_os.path.abspath(__file__))
+while _cd != _cred_os.path.dirname(_cd) and not _cred_os.path.isdir(_cred_os.path.join(_cd, 'config')):
+    _cd = _cred_os.path.dirname(_cd)
+_cred_cfg = _cred_os.path.join(_cd, 'config')
+# 仓库根目录入 sys.path，且清掉被外部同名 config 目录（如 DataHub 的命名空间包）遮蔽的缓存
+if _cd not in _cred_sys.path:
+    _cred_sys.path.insert(0, _cd)
+_cfg_mod = _cred_sys.modules.get('config')
+if _cfg_mod is not None:
+    _cfg_file = getattr(_cfg_mod, '__file__', None)
+    _want_cfg = _cred_os.path.realpath(_cred_os.path.join(_cred_cfg, '__init__.py'))
+    if not _cfg_file or _cred_os.path.realpath(_cfg_file) != _want_cfg:
+        _cred_sys.modules.pop('config', None)
+        _cred_sys.modules.pop('config.credentials', None)
 from config.credentials import (TS_TOKEN, FEISHU_CHAT_ID, FEISHU_PRIVATE_USER_ID, EMAIL_FROM_ADDR, EMAIL_FROM_PASS, EMAIL_TO_ADDR, AGENT_EMAIL)
 
 
