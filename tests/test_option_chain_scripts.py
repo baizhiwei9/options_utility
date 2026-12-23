@@ -73,3 +73,20 @@ class TestChainBridgeWritesPcr(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestPcrFrameNA(unittest.TestCase):
+    def test_zero_call_denominator_returns_nan_not_crash(self):
+        """pandas 3：除零用 pd.NA 后 astype(float) 会 TypeError，应返回 NaN。"""
+        import pandas as pd
+        from calc import pcr_history
+
+        df = pd.DataFrame([
+            {"trade_date": "20261222", "dte": 20, "ym": "202612", "mat_ym": "202701",
+             "call_put": "C", "vol": 0.0, "oi": 0.0},
+            {"trade_date": "20261222", "dte": 20, "ym": "202612", "mat_ym": "202701",
+             "call_put": "P", "vol": 10.0, "oi": 12.0},
+        ])
+        fr = pcr_history._pcr_frame(df, "vol", exclude_dte_max=0,
+                                    exclude_current_month=False)
+        self.assertTrue(pd.isna(fr.loc["20261222", "pcr"]))
