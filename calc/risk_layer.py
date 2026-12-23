@@ -27,8 +27,8 @@
 缺数据一律写 "待更新"，绝不伪造。纯Python零LLM。
 """
 import os as _cred_os, sys as _cred_sys
-_cd = _cred_os.path.dirname(_cred_os.path.abspath(__file__))
-while _cd != _cred_os.path.dirname(_cd) and not _cred_os.path.isdir(_cred_os.path.join(_cd, 'config')):
+_cd = _cred_os.path.dirname(_cred_os.path.realpath(__file__))
+while _cd != _cred_os.path.dirname(_cd) and not _cred_os.path.isfile(_cred_os.path.join(_cd, 'config', 'credentials.py')):
     _cd = _cred_os.path.dirname(_cd)
 _cred_cfg = _cred_os.path.join(_cd, 'config')
 # 仓库根目录入 sys.path，且清掉被外部同名 config 目录（如 DataHub 的命名空间包）遮蔽的缓存
