@@ -73,3 +73,52 @@ print('OK', cfg)
                         os.path.join(REPO, 'config', '__init__.py')],
                        cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60)
     assert p.returncode == 0, p.stdout + p.stderr
+
+
+def test_notify_init_prefers_repo_config_under_shadow(tmp_path):
+    shadow = tmp_path / 'shadow'
+    (shadow / 'config').mkdir(parents=True)
+    target = os.path.join(REPO, 'alert/notifier/notify_init.py')
+    script = r'''
+import importlib.util, os, sys
+shadow, target = sys.argv[1:3]
+sys.path.insert(0, shadow)
+import config
+assert getattr(config, '__file__', None) is None, '预期先导入外部命名空间 config'
+spec = importlib.util.spec_from_file_location('_notify_init_test_mod', target)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod._profile_inputs()
+cfg = os.path.realpath(sys.modules['config'].__file__)
+expect = os.path.realpath(sys.argv[3])
+assert cfg == expect, (cfg, expect)
+print('OK', cfg)
+'''
+    env = os.environ.copy(); env.pop('PYTHONPATH', None)
+    p = subprocess.run([sys.executable, '-c', script, str(shadow), target,
+                        os.path.join(REPO, 'config', '__init__.py')],
+                       cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0, p.stdout + p.stderr
+
+
+CANONICAL_FILES = [
+    'topbottom_v2.py',
+    'topbottom_src.py',
+    'alert/tasks/topbottom.py',
+    'alert/tasks/bottom_redline.py',
+    'alert/tasks/derivative_sentiment.py',
+    'deriv_v2.py',
+    'deriv_src.py',
+    'alert/notifier/notify_init.py',
+]
+
+
+def test_all_legacy_entries_use_canonical_config_credentials():
+    import re
+    bare = re.compile(r'^\s*from\s+credentials\s+import\b', re.M)
+    for rel in CANONICAL_FILES:
+        src = open(os.path.join(REPO, rel), encoding='utf-8').read()
+        assert 'from config.credentials import' in src, rel
+        assert not bare.search(src), f'{rel} 仍在使用裸 from credentials import'
+        assert 'realpath(__file__)' in src, f'{rel} 未做 realpath 引导'
+        assert "'credentials.py'" in src or '"credentials.py"' in src, rel

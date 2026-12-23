@@ -42,9 +42,17 @@ _cd = _cred_os.path.dirname(_cred_os.path.realpath(__file__))
 while _cd != _cred_os.path.dirname(_cd) and not _cred_os.path.isfile(_cred_os.path.join(_cd, 'config', 'credentials.py')):
     _cd = _cred_os.path.dirname(_cd)
 _cred_cfg = _cred_os.path.join(_cd, 'config')
-if _cred_cfg not in _cred_sys.path:
-    _cred_sys.path.insert(0, _cred_cfg)
-from credentials import (TS_TOKEN, FEISHU_CHAT_ID, FEISHU_PRIVATE_USER_ID,
+# 仓库根目录入 sys.path，且清掉被外部同名 config 目录（如 DataHub 的命名空间包）遮蔽的缓存
+if _cd not in _cred_sys.path:
+    _cred_sys.path.insert(0, _cd)
+_cfg_mod = _cred_sys.modules.get('config')
+if _cfg_mod is not None:
+    _cfg_file = getattr(_cfg_mod, '__file__', None)
+    _want_cfg = _cred_os.path.realpath(_cred_os.path.join(_cred_cfg, '__init__.py'))
+    if not _cfg_file or _cred_os.path.realpath(_cfg_file) != _want_cfg:
+        _cred_sys.modules.pop('config', None)
+        _cred_sys.modules.pop('config.credentials', None)
+from config.credentials import (TS_TOKEN, FEISHU_CHAT_ID, FEISHU_PRIVATE_USER_ID,
                          EMAIL_FROM_ADDR, EMAIL_FROM_PASS, EMAIL_TO_ADDR, AGENT_EMAIL, QQ_EMAIL_AUTH_CODE)
 # =======================================================================
 import os as _opt_os, sys as _opt_sys

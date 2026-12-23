@@ -47,13 +47,20 @@ import os
 # 凭证统一走 config/credentials.py（原明文授权码已移除）
 try:
     import os as _q_os, sys as _q_sys
-    _q_cd = _q_os.path.dirname(_q_os.path.abspath(__file__))
-    while _q_cd != _q_os.path.dirname(_q_cd) and not _q_os.path.isdir(_q_os.path.join(_q_cd, 'config')):
+    _q_cd = _q_os.path.dirname(_q_os.path.realpath(__file__))
+    while _q_cd != _q_os.path.dirname(_q_cd) and not _q_os.path.isfile(_q_os.path.join(_q_cd, 'config', 'credentials.py')):
         _q_cd = _q_os.path.dirname(_q_cd)
     _q_cfg = _q_os.path.join(_q_cd, 'config')
-    if _q_cfg not in _q_sys.path:
-        _q_sys.path.insert(0, _q_cfg)
-    from credentials import QQ_EMAIL_AUTH_CODE
+    if _q_cd not in _q_sys.path:
+        _q_sys.path.insert(0, _q_cd)
+    _cfg_mod = _q_sys.modules.get('config')
+    if _cfg_mod is not None:
+        _cfg_file = getattr(_cfg_mod, '__file__', None)
+        _want_cfg = _q_os.path.realpath(_q_os.path.join(_q_cfg, '__init__.py'))
+        if not _cfg_file or _q_os.path.realpath(_cfg_file) != _want_cfg:
+            _q_sys.modules.pop('config', None)
+            _q_sys.modules.pop('config.credentials', None)
+    from config.credentials import QQ_EMAIL_AUTH_CODE
 except Exception:  # noqa: BLE001
     QQ_EMAIL_AUTH_CODE = os.environ.get('QQ_EMAIL_AUTH_CODE', '')
 import sys
@@ -81,14 +88,8 @@ warnings.filterwarnings('ignore')
 import tushare as ts
 # 2026-11-17 安全改造：token 不再硬编码，与 topbottom_v2.py 同一套凭证引导。
 # 优先级：环境变量 > config/private.py（private.py 已在 .gitignore 排除）。
-_cd = os.path.dirname(os.path.realpath(__file__))
-while _cd != os.path.dirname(_cd) and not os.path.isfile(os.path.join(_cd, 'config', 'credentials.py')):
-    _cd = os.path.dirname(_cd)
-_cred_cfg = os.path.join(_cd, 'config')
-if _cred_cfg not in sys.path:
-    sys.path.insert(0, _cred_cfg)
 try:
-    from credentials import TS_TOKEN as _TS_TOKEN
+    from config.credentials import TS_TOKEN as _TS_TOKEN
 except Exception:  # noqa: BLE001
     _TS_TOKEN = os.environ.get('TS_TOKEN', '')
 if _TS_TOKEN:
@@ -231,7 +232,7 @@ except Exception:
 
 # 飞书群ID（2026-11-17 安全改造：从 config/credentials.py 取，优先级 环境变量 > private.py）
 try:
-    from credentials import FEISHU_CHAT_ID  # noqa: F401
+    from config.credentials import FEISHU_CHAT_ID  # noqa: F401
 except Exception:  # noqa: BLE001
     FEISHU_CHAT_ID = os.environ.get('FEISHU_CHAT_ID', '')
 
