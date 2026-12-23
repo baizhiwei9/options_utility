@@ -29,22 +29,29 @@ __all__ = ["APP", "init", "chat_id", "subject", "active"]
 
 
 def _bootstrap_config_dir() -> None:
-    """把仓库 ``config/`` 加进 sys.path（与 feishu_push / email_sender 的既有做法一致）。"""
-    here = os.path.dirname(os.path.abspath(__file__))
-    cur = here
-    while cur != os.path.dirname(cur) and not os.path.isdir(os.path.join(cur, "config")):
+    """定位仓库并清掉外部同名 config 遮蔽（与 feishu_push / email_sender 一致）。"""
+    cur = os.path.dirname(os.path.realpath(__file__))
+    while cur != os.path.dirname(cur) and not os.path.isfile(
+            os.path.join(cur, "config", "credentials.py")):
         cur = os.path.dirname(cur)
     cfg_dir = os.path.join(cur, "config")
-    if os.path.isdir(cfg_dir) and cfg_dir not in sys.path:
-        sys.path.insert(0, cfg_dir)
+    if cur not in sys.path:
+        sys.path.insert(0, cur)
+    cfg_mod = sys.modules.get("config")
+    if cfg_mod is not None:
+        cfg_file = getattr(cfg_mod, "__file__", None)
+        want = os.path.realpath(os.path.join(cfg_dir, "__init__.py"))
+        if not cfg_file or os.path.realpath(cfg_file) != want:
+            sys.modules.pop("config", None)
+            sys.modules.pop("config.credentials", None)
 
 
 def _profile_inputs():
     """从本仓库既有凭据入口取绑定；取不到就给空，交给「未配齐不激活」处理。"""
     _bootstrap_config_dir()
     try:
-        from credentials import (FEISHU_CHAT_ID, FEISHU_PRIVATE_USER_ID,
-                                 EMAIL_FROM_ADDR, EMAIL_FROM_PASS, EMAIL_TO_ADDR)
+        from config.credentials import (FEISHU_CHAT_ID, FEISHU_PRIVATE_USER_ID,
+                                        EMAIL_FROM_ADDR, EMAIL_FROM_PASS, EMAIL_TO_ADDR)
     except Exception:
         return {}, {}
     feishu = {
