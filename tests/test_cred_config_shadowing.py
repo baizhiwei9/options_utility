@@ -46,3 +46,30 @@ def test_feishu_push_survives_config_namespace_shadow(tmp_path):
 
 def test_email_sender_survives_config_namespace_shadow(tmp_path):
     _run(tmp_path, 'alert/notifier/email_sender.py', 'send_email')
+
+
+def test_notifier_via_symlink_prefers_repo_config(tmp_path):
+    """DATAHUB_ROOT/options -> options_utility 软链：向上查找不得停在外层空 config/。"""
+    import importlib.util
+    target = os.path.join(REPO, 'alert/notifier/feishu_push.py')
+    outer = tmp_path / 'hub'
+    (outer / 'config').mkdir(parents=True)
+    (outer / 'options').symlink_to(REPO, target_is_directory=True)
+    link_target = str(outer / 'options/alert/notifier/feishu_push.py')
+    script = r'''
+import importlib.util, os, sys
+target = sys.argv[1]
+spec = importlib.util.spec_from_file_location('_symlink_test_mod', target)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+assert hasattr(mod, 'push_card_to_feishu')
+cfg = os.path.realpath(sys.modules['config'].__file__)
+expect = os.path.realpath(sys.argv[2])
+assert cfg == expect, (cfg, expect)
+print('OK', cfg)
+'''
+    env = os.environ.copy(); env.pop('PYTHONPATH', None)
+    p = subprocess.run([sys.executable, '-c', script, link_target,
+                        os.path.join(REPO, 'config', '__init__.py')],
+                       cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0, p.stdout + p.stderr

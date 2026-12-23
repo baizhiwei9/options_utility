@@ -81,8 +81,8 @@ warnings.filterwarnings('ignore')
 import tushare as ts
 # 2026-11-17 安全改造：token 不再硬编码，与 topbottom_v2.py 同一套凭证引导。
 # 优先级：环境变量 > config/private.py（private.py 已在 .gitignore 排除）。
-_cd = os.path.dirname(os.path.abspath(__file__))
-while _cd != os.path.dirname(_cd) and not os.path.isdir(os.path.join(_cd, 'config')):
+_cd = os.path.dirname(os.path.realpath(__file__))
+while _cd != os.path.dirname(_cd) and not os.path.isfile(os.path.join(_cd, 'config', 'credentials.py')):
     _cd = os.path.dirname(_cd)
 _cred_cfg = os.path.join(_cd, 'config')
 if _cred_cfg not in sys.path:

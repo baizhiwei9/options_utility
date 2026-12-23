@@ -22,8 +22,8 @@ skew10_alert.py — 0.1Δ 偏度预警轨（2026-10-25 新增）
   python3 skew10_alert.py --key 300ETF   # 只跑指定标的
 """
 import os as _cred_os, sys as _cred_sys
-_cd = _cred_os.path.dirname(_cred_os.path.abspath(__file__))
-while _cd != _cred_os.path.dirname(_cd) and not _cred_os.path.isdir(_cred_os.path.join(_cd, 'config')):
+_cd = _cred_os.path.dirname(_cred_os.path.realpath(__file__))
+while _cd != _cred_os.path.dirname(_cd) and not _cred_os.path.isfile(_cred_os.path.join(_cd, 'config', 'credentials.py')):
     _cd = _cred_os.path.dirname(_cd)
 _cred_cfg = _cred_os.path.join(_cd, 'config')
 # 仓库根目录入 sys.path，且清掉被外部同名 config 目录（如 DataHub 的命名空间包）遮蔽的缓存
