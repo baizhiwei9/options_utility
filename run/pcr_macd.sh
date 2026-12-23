@@ -5,4 +5,6 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 mkdir -p logs
+# 开跑前先从本地 chain_daily 增量同步 PCR 到 data/options.db（幂等、无网络）。
+/usr/bin/python3 calc/chain_bridge.py --series pcr >> "logs/pcr_macd.log" 2>&1 || exit $?
 exec /usr/bin/python3 alert/tasks/pcr_macd_task.py batch "$@" >> "logs/pcr_macd.log" 2>&1
