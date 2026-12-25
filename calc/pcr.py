@@ -236,34 +236,13 @@ def _fetch_daily_range_tushare(exchange, start_date, end_date):
 # L2: AKShare 汇总数据
 # ================================================================
 def _fetch_daily_stats_akshare(date_compact):
-    """从AKShare获取SSE+SZSE期权日统计汇总数据
-    
-    注意：SSE当日数据可能未发布（盘中调用时），此时返回空DataFrame
-    对于过去交易日的数据，SSE和SZSE均正常可用
-    
-    返回: (sse_df, szse_df) 各交易所汇总DataFrame
+    """已停用：期权数据统一走 DataHub / AKData，不再直连 AKShare。
+
+    L0 本地期权链库与 L1 hub_option_api（DataHub）已覆盖分合约口径；
+    该汇总降级路径保留函数名但不再发任何直连请求。
     """
-    import akshare as ak
-    
-    sse_df = None
-    szse_df = None
-    
-    try:
-        sse_df = ak.option_daily_stats_sse(date=date_compact)
-        if sse_df is not None and not sse_df.empty:
-            print(f"    ✅ AKShare SSE汇总: {len(sse_df)}条")
-    except Exception as e:
-        # AKShare在结果为空时会抛KeyError（列名过滤失败），这是正常的
-        print(f"    ⚠️ AKShare SSE汇总获取失败(可能当日数据未发布): {e}")
-    
-    try:
-        szse_df = ak.option_daily_stats_szse(date=date_compact)
-        if szse_df is not None and not szse_df.empty:
-            print(f"    ✅ AKShare SZSE汇总: {len(szse_df)}条")
-    except Exception as e:
-        print(f"    ⚠️ AKShare SZSE汇总获取失败: {e}")
-    
-    return sse_df, szse_df
+    print("    ⚠️ AKShare 直连汇总已停用（期权数据统一走 DataHub）")
+    return None, None
 
 
 # ================================================================

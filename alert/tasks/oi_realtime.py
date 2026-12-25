@@ -167,27 +167,12 @@ def interpret_contract(oi, oi_chg, oi_chg_pct, option_type, strike, spot_price):
 
 
 def get_spot_price(code, exchange):
-    """获取现货价"""
+    """获取现货价（统一走 DataHub / AKData）"""
     try:
-        if exchange in ('SSE', 'SZSE'):
-            price = get_sina_spot(code)
-            if price > 0:
-                return price
-        elif exchange == 'CFFEX':
-            idx_map = {'IO': 'sh000300', 'MO': 'sh000852'}
-            import requests, re
-            idx = idx_map.get(code, '')
-            if idx:
-                url = f'https://hq.sinajs.cn/list={idx}'
-                headers = {'Referer': 'https://finance.sina.com.cn/'}
-                r = requests.get(url, headers=headers, timeout=10)
-                r.encoding = 'gbk'
-                m = re.search(r'="(.+)"', r.text)
-                if m:
-                    vals = m.group(1).split(',')
-                    if len(vals) > 3:
-                        return float(vals[3])
-    except Exception as e:
+        price = get_sina_spot(code)
+        if price and price > 0:
+            return price
+    except Exception:
         pass
     return None
 

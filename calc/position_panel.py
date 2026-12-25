@@ -112,15 +112,21 @@ setup_font()
 # ============ 取数 ============
 
 def _prev_close(code):
-    """ETF 昨收（失败返回 None，不影响主流程）"""
+    """ETF 昨收（统一走 DataHub；失败返回 None，不影响主流程）"""
     try:
-        import requests
-        sym = ('sz' if str(code).startswith('1') else 'sh') + str(code)
-        txt = requests.get('https://hq.sinajs.cn/list=%s' % sym, timeout=8,
-                           headers={'Referer': 'https://finance.sina.com.cn',
-                                    'User-Agent': 'Mozilla/5.0'}).text
-        vals = txt.split('"')[1].split(',')
-        return float(vals[2])
+        from calc import option_hub
+        df = option_hub.get_etf_daily_df(code)
+        if df is None or len(df) == 0:
+            return None
+        d = df.copy()
+        if 'trade_date' not in d.columns:
+            d['trade_date'] = d.iloc[:, 0]
+        d['_td'] = d['trade_date'].astype(str).str.replace('-', '').str[:8]
+        d = d.dropna(subset=['_td', 'close']).sort_values('_td')
+        today = datetime.date.today().strftime('%Y%m%d')
+        if len(d) >= 2 and str(d.iloc[-1]['_td']) >= today:
+            return float(d.iloc[-2]['close'])
+        return float(d.iloc[-1]['close'])
     except Exception:
         return None
 

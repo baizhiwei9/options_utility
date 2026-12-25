@@ -414,25 +414,10 @@ def update_oi_history(symbol, contracts, trade_date):
 # ============ 主流程 ============
 
 def _get_spot_price(cfg):
-    """获取现货价"""
+    """获取现货价（统一走 DataHub / AKData）"""
     spot_price = None
     try:
-        if cfg['exchange'] in ('SSE', 'SZSE'):
-            spot_price = get_sina_spot(cfg['code'])
-        elif cfg['exchange'] == 'CFFEX':
-            idx_map = {'IO': 'sh000300', 'MO': 'sh000852'}
-            import requests, re
-            idx = idx_map.get(cfg['code'], '')
-            if idx:
-                url = f'https://hq.sinajs.cn/list={idx}'
-                headers = {'Referer': 'https://finance.sina.com.cn/'}
-                r = requests.get(url, headers=headers, timeout=10)
-                r.encoding = 'gbk'
-                m = re.search(r'="(.+)"', r.text)
-                if m:
-                    vals = m.group(1).split(',')
-                    if len(vals) > 3:
-                        spot_price = float(vals[3])
+        spot_price = get_sina_spot(cfg['code'])
     except Exception as e:
         print(f"    [WARN] 获取现货价失败: {e}")
     return spot_price if spot_price and spot_price > 0 else None

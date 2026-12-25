@@ -54,7 +54,7 @@ _np_integrate = getattr(np, 'trapezoid', None) or getattr(np, 'trapz')
 
 # ---- 复用现有函数 ----
 from calc.option_monitor import bs_call, bs_iv, delta_to_strike
-from calc.fetch_eastmoney import fetch_option_chain, get_spot_price
+from calc import option_hub
 
 # ---- 日志 (stderr) ----
 logging.basicConfig(
@@ -133,42 +133,22 @@ def _days_left(expire_str, ref_date):
         return 999
 
 
-def get_index_spot(index_code):
-    """
-    获取指数现货点位
-    优先级: 新浪指数行情 → akshare → ETF估算
-    """
+def get_index_spot(index_code, ref_date=None, mode=None):
+    """获取指数现货点位（统一走 DataHub / AKData）。"""
+    td = None
+    if ref_date is not None:
+        if hasattr(ref_date, 'strftime'):
+            td = ref_date.strftime('%Y%m%d')
+        else:
+            td = str(ref_date).replace('-', '')[:8]
+    if mode is None:
+        mode = 'daily' if (td and td < option_hub._today_str()) else 'close'
     try:
-        import requests
-        prefix = 'sh' if index_code.startswith('000') else 'sz'
-        url = f"https://hq.sinajs.cn/list={prefix}{index_code}"
-        headers = {"Referer": "https://finance.sina.com.cn/"}
-        resp = requests.get(url, headers=headers, timeout=8)
-        resp.encoding = 'gbk'
-        import re
-        m = re.search(r'="(.+)"', resp.text)
-        if m:
-            vals = m.group(1).split(",")
-            if len(vals) > 3:
-                p = float(vals[3])
-                if p > 100:
-                    return p
-    except Exception as e:
-        log.debug(f'新浪指数行情失败 {index_code}: {e}')
-
-    # akshare 降级
-    try:
-        import akshare as ak
-        df = ak.stock_zh_index_spot_sina()
-        prefix = 'sh' if index_code.startswith('000') else 'sz'
-        row = df[df['代码'] == f'{prefix}{index_code}']
-        if len(row) > 0:
-            p = float(row.iloc[0]['最新价'])
-            if p > 100:
-                return p
-    except Exception as e:
-        log.debug(f'akshare 指数行情失败: {e}')
-
+        p = option_hub.get_spot('', trade_date=td, index_code=index_code, mode=mode)
+        if p and p > 0:
+            return float(p)
+    except Exception as e:  # noqa: BLE001
+        log.debug(f'DataHub 指数行情失败 {index_code}: {e}')
     return None
 
 
@@ -870,64 +850,21 @@ def _chain_db_mod():
 
 
 def fetch_chain_from_db(opt_code, ref_date):
-    """L0：从本地库取某标的某日完整期权链 → ({exp_date: {'calls': [], 'puts': []}}, err)"""
-    m = _chain_db_mod()
-    if m is None:
-        return None, '本地库不可用'
-    td = str(ref_date).replace('-', '')
-    try:
-        conn = m.connect()
-        try:
-            rows = conn.execute(
-                "SELECT call_put, strike, maturity, close, vol, oi, iv, spot_price "
-                "FROM chain_daily WHERE trade_date=? AND underlying=?",
-                (td, str(opt_code))).fetchall()
-        finally:
-            conn.close()
-    except Exception as _e:                       # noqa: BLE001
-        return None, f'本地库查询失败: {_e}'
-    if not rows:
-        return None, f'本地库无 {opt_code} {td} 数据'
-    chain, spot = {}, 0.0
-    for cp, strike, mat, close, vol, oi, iv, sp in rows:
-        if not strike or not mat:
-            continue
-        if sp and not spot:
-            spot = float(sp)
-        key = str(mat)
-        slot = chain.setdefault(key, {'calls': [], 'puts': []})
-        item = {
-            'k': float(strike),
-            'bid': 0.0, 'ask': 0.0,
-            'price': float(close or 0),
-            'iv': float(iv or 0),
-            'vol': float(vol or 0),
-            'oi': float(oi or 0),
-        }
-        if str(cp or '').upper() == 'C':
-            slot['calls'].append(item)
-        elif str(cp or '').upper() == 'P':
-            slot['puts'].append(item)
-    return chain or None, (None if chain else '本地库无有效合约')
+    """兼容旧函数名：统一从 option_hub / DataHub 取完整期权链。"""
+    td = (ref_date.strftime('%Y%m%d') if hasattr(ref_date, 'strftime')
+          else str(ref_date).replace('-', '')[:8])
+    mode = 'daily' if td < option_hub._today_str() else 'close'
+    chain, err = option_hub.get_chain(opt_code, trade_date=td, mode=mode)
+    return chain or None, (None if chain else (err or '无期权数据'))
 
 
 def get_spot_from_db(opt_code, ref_date):
-    """L0：标的当日收盘价（来自库内 spot_price）"""
-    m = _chain_db_mod()
-    if m is None:
-        return 0.0
-    td = str(ref_date).replace('-', '')
-    try:
-        conn = m.connect()
-        try:
-            r = conn.execute(
-                "SELECT spot_price FROM chain_daily WHERE trade_date=? AND underlying=? "
-                "AND spot_price IS NOT NULL LIMIT 1", (td, str(opt_code))).fetchone()
-        finally:
-            conn.close()
-        return float(r[0]) if r and r[0] else 0.0
-    except Exception:                             # noqa: BLE001
-        return 0.0
+    """兼容旧函数名：统一从 option_hub / DataHub 取标的现货。"""
+    td = (ref_date.strftime('%Y%m%d') if hasattr(ref_date, 'strftime')
+          else str(ref_date).replace('-', '')[:8])
+    mode = 'daily' if td < option_hub._today_str() else 'close'
+    p = option_hub.get_spot(opt_code, trade_date=td, mode=mode)
+    return float(p) if p and p > 0 else 0.0
 
 
 def analyze_index(opt_code, ref_date, strike_pct):
@@ -941,12 +878,12 @@ def analyze_index(opt_code, ref_date, strike_pct):
     is_idx = cfg.get('type') == 'IDX'
     log.info(f'▶ {name}({opt_code}, {cfg["type"]}) 开始分析')
 
-    #  现货价格
+    #  现货价格（统一 DataHub / AKData；历史日只认历史收盘）
+    td = ref_date.strftime('%Y%m%d') if hasattr(ref_date, 'strftime') else str(ref_date).replace('-', '')[:8]
+    _today = option_hub._today_str()
+    spot_mode = 'daily' if td < _today else 'close'
     if is_idx:
-        # 股指期权: 库内 spot_price 即标的指数点位（000300.SH / 000852.SH）
         etf_spot = get_spot_from_db(opt_code, ref_date)
-        if etf_spot <= 0:
-            etf_spot = get_index_spot(cfg['index_code'])   # 落回新浪实时
         index_spot = etf_spot
         conv_ratio = 1.0
         if etf_spot <= 0:
@@ -955,15 +892,9 @@ def analyze_index(opt_code, ref_date, strike_pct):
         # ETF期权: ETF价格 + 指数价格 + 折溢价
         etf_spot = get_spot_from_db(opt_code, ref_date)
         if etf_spot <= 0:
-            etf_spot = get_spot_price(opt_code)      # 落回东财实时
-        if etf_spot <= 0:
             return {'error': f'ETF 价格获取失败 ({opt_code})'}
 
-        # 历史日不能用实时指数（会与历史 ETF 价错配出假换算比例）
-        _today = __import__('datetime').date.today().strftime('%Y%m%d')
-        index_spot = 0.0
-        if str(ref_date).replace('-', '') == _today:
-            index_spot = get_index_spot(cfg['index_code'])
+        index_spot = get_index_spot(cfg['index_code'], ref_date, mode=spot_mode)
         if index_spot and index_spot > 0 and etf_spot > 0:
             conv_ratio = index_spot / etf_spot
         else:
@@ -974,15 +905,10 @@ def analyze_index(opt_code, ref_date, strike_pct):
     log.info(f'  spot={etf_spot:.4f}  指数≈{index_spot:.2f}  '
              f'conv={conv_ratio:.1f}')
 
-    # ② 期权链
+    # ② 期权链（统一 DataHub / AKData）
     chain, err = fetch_chain_from_db(opt_code, ref_date)
     if not chain:
-        log.info(f'  本地库无链（{err}），落回东财实时快照')
-        chain, err = fetch_option_chain(opt_code)
-    if err and not chain:
         return {'error': f'期权链失败: {err}'}
-    if not chain:
-        return {'error': '期权链为空'}
 
     # ③ 逐到期月分析
     expiries = sorted(chain.keys())

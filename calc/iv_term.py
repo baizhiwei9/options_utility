@@ -13,7 +13,7 @@ import datetime
 import math
 import numpy as np
 
-from calc.fetch_eastmoney import fetch_option_chain, get_spot_price
+from calc import option_hub
 from calc.cn.option_math import bs_iv, bs_call, bs_put, delta_to_strike
 
 # 乘数唯一事实来源：calc/multipliers.py
@@ -38,13 +38,17 @@ VOL_TARGETS = [
 MIN_NEAR_DTE = 7
 
 
-def _contracts_to_flat(chain, spot, r=0.02):
+def _contracts_to_flat(chain, spot, r=0.02, trade_date=None):
     """
     把爬回来的合约数据扁平化，返回 {expire_date: {'calls': [...], 'puts': [...], 'dte': int}}
     每个合约加 iv 字段（若源数据没有则反解）
     """
     result = {}
-    today = datetime.date.today()
+    if trade_date:
+        _td = str(trade_date).replace('-', '')[:8]
+        today = datetime.datetime.strptime(_td, '%Y%m%d').date()
+    else:
+        today = datetime.date.today()
     for expire_str, data in chain.items():
         # expire_str 可能是 '202610' 或 '20261028'，格式归一
         if len(expire_str) == 6:
@@ -159,7 +163,7 @@ def _get_hv20(code, spot, index_proxy=None):
 
 
 def analyze_term_structure(code, name, target_type='etf', r=0.02,
-                           chain=None, spot=None):
+                           chain=None, spot=None, trade_date=None, mode='close'):
     """
     分析单一品种的波动率期限结构
 
@@ -180,20 +184,24 @@ def analyze_term_structure(code, name, target_type='etf', r=0.02,
     """
     try:
         if chain is None:
-            chain, _ = fetch_option_chain(code)
+            chain, err = option_hub.get_chain(
+                code, trade_date=trade_date, mode=mode)
+            if not chain:
+                return {'name': name, 'error': f'DataHub 期权链接取失败: {err}'}
         else:
             try:
                 from .dfinput import as_chain
             except ImportError:              # 以脚本 / 顶层模块方式运行
                 from dfinput import as_chain
             chain = as_chain(chain)
-        # fetch_option_chain 返回的spot可能不准，单独取；调用方给了就用给的
+        # 调用方给了 spot 就用给的；否则统一从 option_hub 取
         if spot is None:
-            spot = get_spot_price(code)
+            spot = option_hub.get_spot(
+                code, trade_date=trade_date, mode=mode)
         if not chain or spot is None or spot <= 0:
             return {'name': name, 'error': '获取期权链或现货价失败'}
 
-        flat = _contracts_to_flat(chain, spot, r)
+        flat = _contracts_to_flat(chain, spot, r, trade_date=trade_date)
         if not flat:
             return {'name': name, 'error': '合约为空'}
 
@@ -545,7 +553,7 @@ def append_history(history_file, trade_date, all_results):
                     f"{r.get('quarter_minus_near','')},{r.get('near_pcr','')},{r.get('near_skew','')}\n")
 
 
-def run_all(history_dir=None):
+def run_all(history_dir=None, trade_date=None, mode='close'):
     """
     跑全部五品种，返回完整结果列表
     """
@@ -557,7 +565,7 @@ def run_all(history_dir=None):
     all_results = []
     for t in VOL_TARGETS:
         print(f"[期限结构] {t['name']} ({t['code']})")
-        r = analyze_term_structure(t['code'], t['name'], t['type'])
+        r = analyze_term_structure(t['code'], t['name'], t['type'], trade_date=trade_date, mode=mode)
         if not r.get('error'):
             # 计算IV分位
             if r.get('near_iv'):
