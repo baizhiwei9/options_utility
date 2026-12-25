@@ -13,7 +13,7 @@ PCR多空 + MACD 综合信号模块
 
 数据源:
     PCR: option_pcr.py (Tushare→AKShare 降级) + deriv_pcr_history.csv (60日分位)
-    MACD: akshare stock_zh_index_daily + 本地 calc_macd(10,20,5)
+    MACD: DataHub 指数日线 + 本地 calc_macd(10,20,5)
     推送: feishu_push.py 蓝色交互卡片, 幂等 (.pushed 标记)
 
 多空口径:
@@ -43,7 +43,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # 飞书推送模块
 _feishu_dir = os.path.join(_OPT_ROOT, 'alert', 'notifier')
 
-import akshare as ak
+from calc import option_hub
 from alert.trigger import trigger  # noqa: E402
 
 
@@ -194,13 +194,16 @@ def _get_index_macd(ak_symbol):
               'close': None, 'error': None}
     
     try:
-        df = ak.stock_zh_index_daily(symbol=ak_symbol)
+        df = option_hub.get_index_daily_df(ak_symbol, lookback=400)
         if df is None or df.empty:
-            result['error'] = '无数据'
+            result['error'] = 'DataHub 无数据'
             return result
         
-        df['date'] = pd.to_datetime(df['date'])
-        df = df.sort_values('date').reset_index(drop=True)
+        if 'date' not in df.columns:
+            src_date = 'trade_date' if 'trade_date' in df.columns else df.columns[0]
+            df['date'] = df[src_date]
+        df['date'] = pd.to_datetime(df['date'].astype(str).str.replace('-', ''), errors='coerce')
+        df = df.dropna(subset=['date']).sort_values('date').reset_index(drop=True)
         
         for col in ['open', 'high', 'low', 'close', 'volume']:
             if col in df.columns:
@@ -460,7 +463,7 @@ def build_pcr_macd_message(trade_date=None):
     # 数据源 & 警告
     src = meta['pcr_source']
     src_tag = {'tushare': 'Tushare 5日平滑(剔除当月)', 'akshare_summary': 'AKShare汇总(含当月)'}.get(src, src)
-    lines.append(f'*数据源: PCR={src_tag} | MACD=AKShare指数日线(10/20/5)*')
+    lines.append(f'*数据源: PCR={src_tag} | MACD=DataHub指数日线(10/20/5)*')
     
     if meta['pcr_fallback']:
         lines.append('*⚠️ PCR数据为降级数据源*')

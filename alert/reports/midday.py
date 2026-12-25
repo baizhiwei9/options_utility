@@ -46,11 +46,8 @@ from alert.notifier.feishu_card_utils import (
 from alert.notifier.feishu_push import push_card_to_feishu, push_to_feishu
 from alert.trigger import trigger  # noqa: E402
 
-# 新浪爬虫（数据源 + 现货价）
-from calc.fetch_eastmoney import (
-    fetch_option_chain, get_spot_price as get_sina_spot,
-    TARGET_CONFIG,
-)
+# 期权数据统一走 DataHub / AKData 网关
+from calc import option_hub
 
 # RND 概率密度模块
 import calc.rnd as rnd_module
@@ -71,46 +68,32 @@ from calc.pcr_macd import (
 
 
 
-# ============ 数据获取（新浪源） ============
+# ============ 数据获取（统一 DataHub / AKData） ============
 
-def get_option_contracts_from_sina(etf_code, exchange):
-    """从新浪财经获取期权合约，转换为option_monitor统一格式
-    
-    直接复用option_monitor.py中的get_option_contracts_sina
-    """
-    from calc.option_monitor import get_option_contracts_sina
-    return get_option_contracts_sina(etf_code, exchange)
+def get_option_contracts_from_sina(etf_code, exchange, trade_date=None):
+    """兼容旧函数名：实际从 DataHub 实时期权链取最近两个到期月合约。"""
+    contracts, err, meta = option_hub.get_contracts(
+        etf_code, trade_date=trade_date, exchange=exchange,
+        nearest=2, mode='realtime')
+    if not contracts:
+        print(f"  [DataHub] {etf_code} 获取失败: {err}")
+        return []
+    src = option_hub.source_label(meta)
+    calls = sum(1 for c in contracts if c.get('call_put') == 'C')
+    puts = sum(1 for c in contracts if c.get('call_put') == 'P')
+    print(f"  [DataHub] {etf_code} 有效合约: 购{calls}个/沽{puts}个 ({src})")
+    return contracts
 
 
-def get_midday_spot_price(code, exchange, underlying_code=None):
-    """午盘现货价（新浪实时行情）"""
+def get_midday_spot_price(code, exchange, underlying_code=None, trade_date=None):
+    """午盘现货价：DataHub 实时快照。"""
     try:
-        if exchange == 'CFFEX':
-            # 股指期权: 用crawler的get_spot_price
-            price = get_sina_spot(code)
-            if price > 0:
-                return price
-            # 备用: 直接取指数实时
-            idx = underlying_code or ('000300' if code == 'IO' else '000852')
-            import requests
-            url = f"https://hq.sinajs.cn/list=sh{idx}"
-            headers = {"Referer": "https://finance.sina.com.cn/"}
-            r = requests.get(url, headers=headers, timeout=10)
-            r.encoding = 'gbk'
-            import re
-            m = re.search(r'="(.+)"', r.text)
-            if m:
-                vals = m.group(1).split(",")
-                if len(vals) > 3:
-                    return float(vals[3])
-        else:
-            # ETF: 用crawler的get_spot_price
-            price = get_sina_spot(code)
-            if price > 0:
-                return price
+        return option_hub.get_spot(
+            code, trade_date=trade_date, exchange=exchange,
+            underlying_code=underlying_code, mode='realtime')
     except Exception as e:
         print(f"  [WARN] 获取午盘现货价失败 {code}: {e}")
-    return None
+        return None
 
 
 # ============ 偏度EV共振分析 ============
@@ -497,7 +480,7 @@ def build_midday_card(date_str, skew_data, ev_data, resonance_data,
     elements.append(build_hr())
     now_str = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     elements.append(build_note(
-        f"📎 此消息来自 Coze Agent 蓁宝 | 数据源: 新浪财经（实时行情） | 计算时间: {now_str} | 午盘版",
+        f"📎 此消息来自 Coze Agent 蓁宝 | 数据源: DataHub / AKData（实时行情） | 计算时间: {now_str} | 午盘版",
         tag="info"
     ))
 
@@ -536,7 +519,7 @@ def main():
         'trade_date': trade_date,
         'session': 'midday',
         'calculate_time': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-        'data_source': 'sina',
+        'data_source': 'datahub',
         'skew': {},
         'ev': {},
         'risk_reversal': {},
@@ -561,7 +544,7 @@ def main():
         print(f"[标的] {name} ({code})")
 
         # 1. 获取现货价
-        spot = get_midday_spot_price(code, exchange, underlying_code)
+        spot = get_midday_spot_price(code, exchange, underlying_code, trade_date)
         if spot is None or spot <= 0:
             print(f"  ❌ 无法获取现货价，跳过")
             result['skew'][name] = None
@@ -571,7 +554,7 @@ def main():
         print(f"  现价: {spot:.4f}" if spot < 100 else f"  现价: {spot:.2f}")
 
         # 2. 获取期权合约（新浪源）
-        contracts = get_option_contracts_from_sina(code, exchange)
+        contracts = get_option_contracts_from_sina(code, exchange, trade_date)
         if not contracts:
             print(f"  ❌ 无期权合约数据")
             result['skew'][name] = None
@@ -695,7 +678,7 @@ def main():
     vts_alert_path = None
     try:
         print("\n--- 波动率期限结构分析 ---")
-        vts_results = vts_module.run_all(history_dir=OUTPUT_DIR)
+        vts_results = vts_module.run_all(history_dir=OUTPUT_DIR, trade_date=trade_date, mode='realtime')
         vts_summary_for_card = vts_module.build_summary_output(vts_results)
 
         for r in vts_results:

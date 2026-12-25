@@ -52,7 +52,6 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import Patch
 import mplfinance as mpf
 import pandas as pd
-import requests
 
 import calc.db.risk_history as hdb
 import calc.risk_layer as M
@@ -108,15 +107,17 @@ plt.rcParams['axes.unicode_minus'] = False
 
 # ---------------- 数据：指数K线 ----------------
 def fetch_index_kline(sina_code, n=LOOKBACK + 30):
-    url = ('https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/'
-           f'CN_MarketData.getKLineData?symbol={sina_code}&scale=240&ma=no&datalen={n}')
-    r = requests.get(url, timeout=15, headers={'User-Agent': 'Mozilla/5.0'})
-    data = json.loads(r.text)
-    df = pd.DataFrame(data)
+    """指数日线（统一走 DataHub，不再直连新浪 K 线）。"""
+    from calc import option_hub
+    df = option_hub.get_index_daily_df(sina_code, lookback=n)
+    if df is None or len(df) == 0:
+        raise RuntimeError(f'DataHub 无指数日线: {sina_code}')
+    date_col = 'trade_date' if 'trade_date' in df.columns else ('date' if 'date' in df.columns else df.columns[0])
+    out = pd.DataFrame(index=pd.to_datetime(df[date_col].astype(str).str.replace('-', ''), errors='coerce'))
     for c in ('open', 'high', 'low', 'close'):
-        df[c] = pd.to_numeric(df[c])
-    df['date'] = pd.to_datetime(df['day'])
-    return df.set_index('date')[['open', 'high', 'low', 'close']]
+        out[c] = pd.to_numeric(df[c], errors='coerce').values if c in df.columns else pd.to_numeric(df['close'], errors='coerce').values
+    out = out[~out.index.isna()].sort_index()
+    return out[['open', 'high', 'low', 'close']]
 
 
 # ---------------- 组装指标 DataFrame ----------------

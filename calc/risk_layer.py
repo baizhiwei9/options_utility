@@ -122,31 +122,23 @@ REUSE_TODAY = os.environ.get("RISK_LAYER_REUSE_TODAY", "1").strip().lower() not 
 # 数据降级：现货日K（HV20）—— AKShare → 新浪兜底
 # ============================================================
 def fetch_spot_kline(sina_code, n=270):
-    """返回按日升序的收盘序列 list[(date_str, close)]。优先AKShare，失败走新浪。"""
-    # 第1层 AKShare
+    """返回按日升序的收盘序列 list[(date_str, close)]，统一走 DataHub。"""
     try:
-        import akshare as ak
-        sym = sina_code[2:]
+        from calc import option_hub
         if sina_code.startswith(('sh5', 'sz15')):
-            df = ak.fund_etf_hist_em(symbol=sym, period='daily', adjust='')
-            rows = [(str(d), float(c)) for d, c in zip(df['日期'], df['收盘'])][-n:]
+            df = option_hub.get_etf_daily_df(sina_code)
         else:
-            df = ak.stock_zh_index_daily(symbol=sina_code)
-            rows = [(str(d)[:10], float(c)) for d, c in zip(df['date'], df['close'])][-n:]
-        if rows and rows[-1][1] > 0:
-            return rows, 'AKShare'
-    except Exception:
-        pass
-    # 第4层 新浪兜底
-    try:
-        u = (f'https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/'
-             f'CN_MarketData.getKLineData?symbol={sina_code}&scale=240&ma=no&datalen={n}')
-        r = requests.get(u, timeout=15,
-                         headers={'User-Agent': 'Mozilla/5.0',
-                                  'Referer': 'https://finance.sina.com.cn'})
-        arr = json.loads(r.text)
-        rows = [(a['day'], float(a['close'])) for a in arr]
-        return rows, '新浪'
+            df = option_hub.get_index_daily_df(sina_code, lookback=max(int(n) + 30, 300))
+        if df is None or len(df) == 0:
+            return [], None
+        d = df.copy()
+        if 'trade_date' not in d.columns:
+            d['trade_date'] = d.iloc[:, 0]
+        d = d.dropna(subset=['trade_date', 'close'])
+        d['_td'] = d['trade_date'].astype(str).str.replace('-', '').str[:8]
+        d = d.sort_values('_td')
+        rows = [(str(a), float(b)) for a, b in zip(d['_td'], d['close'])][-int(n):]
+        return rows, 'DataHub'
     except Exception:
         return [], None
 
