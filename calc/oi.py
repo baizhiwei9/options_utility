@@ -413,11 +413,11 @@ def update_oi_history(symbol, contracts, trade_date):
 
 # ============ 主流程 ============
 
-def _get_spot_price(cfg):
-    """获取现货价（统一走 DataHub / AKData）"""
+def _get_spot_price(cfg, trade_date=None):
+    """获取现货价（统一走 DataHub / AKData；历史日期取历史收盘，不拿今日价顶替）"""
     spot_price = None
     try:
-        spot_price = get_sina_spot(cfg['code'])
+        spot_price = get_sina_spot(cfg['code'], trade_date=trade_date)
     except Exception as e:
         print(f"    [WARN] 获取现货价失败: {e}")
     return spot_price if spot_price and spot_price > 0 else None
@@ -537,7 +537,7 @@ def analyze_target(target_name, trade_date=None, source='auto'):
         })
     
     # 获取现货价
-    spot_price = _get_spot_price(cfg)
+    spot_price = _get_spot_price(cfg, trade_date)
     if spot_price is None:
         spot_price = _estimate_spot_from_contracts(contracts)
     
