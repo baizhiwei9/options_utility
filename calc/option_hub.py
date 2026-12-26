@@ -5,6 +5,7 @@
 所有期权原始数据统一从 DataHub / AKData 取：
   - 日线期权链       data_hub.api.options.get_option_chain
   - 实时期权链       data_hub.api.options.get_realtime_option_chain
+  - IO 历史日线      hub_option_api.fetch_exchange_daily（CFFEX，DataHub 托管 Tushare）
   - ETF 历史收盘     data_hub.get_etf_close
   - 指数历史/实时     data_hub.get_index_daily / get_realtime_spot
 
@@ -85,6 +86,7 @@ _SYMBOLS = {
     "IO": {
         "name": "沪深300", "exchange": "CFFEX", "kind": "IDX",
         "daily": None, "realtime": "IO",
+        "cffex_daily_prefix": "IO",
         "quote": "sh000300", "index_code": "000300", "ts_code": "000300.SH",
     },
     # 指数行情代理（RND 折算比例用）
@@ -252,6 +254,52 @@ def _filter_nearest(contracts, trade_date, nearest):
 
 
 # ---- 日线期权链 ----
+def _fetch_cffex_daily_contracts(symbol, cfg, td, nearest):
+    """CFFEX 股指期权（IO）日线：经 hub_option_api 取 Tushare opt_daily。
+
+    DataHub 的 OPTION_CHAIN_TARGETS 没有 IO（其别名「沪深300」指向 300ETF），
+    这里用仓库已有的 hub_option_api（data_hub 托管的 Tushare 出口）按下单日
+    取真日线，并校验返回日期，避免拿当前链冒充历史。
+    """
+    prefix = str(cfg.get("cffex_daily_prefix") or "")
+    key = (f"cffex:{prefix}", td)
+    cached = _cache_get("daily", key)
+    if cached is None:
+        if _hub_api is None:
+            return [], "hub_option_api 不可用，无法取 CFFEX 日线", {}
+        try:
+            basic = _hub_api.fetch_exchange_contracts("CFFEX")
+            df = _hub_api.fetch_exchange_daily("CFFEX", td, basic=basic)
+        except Exception as e:  # noqa: BLE001
+            return [], f"CFFEX 日线 fetch_exchange_daily({td}) 异常: {e}", {}
+        rows = []
+        if df is not None and len(df) > 0:
+            raw = df.to_dict("records") if hasattr(df, "to_dict") else list(df)
+            for r in raw:
+                if not isinstance(r, dict):
+                    continue
+                rd = str(r.get("trade_date") or "").replace("-", "")[:8]
+                if rd != td:
+                    continue
+                if prefix and not str(r.get("ts_code") or "").startswith(prefix):
+                    continue
+                rows.append(r)
+        source = "cffex_opt_daily"
+        error = "" if rows else f"CFFEX {prefix} {td} 日线无数据（opt_daily 未返回该日合约）"
+        cached = _cache_set("daily", key, {"rows": rows, "source": source, "error": error})
+    if cached.get("error"):
+        return [], cached["error"], {"source": cached.get("source", ""), "trade_date": td}
+    contracts = _rows_to_contracts(
+        cached.get("rows", []), f"datahub:{cached.get('source', 'cffex_opt_daily')}", True)
+    contracts = _filter_nearest(contracts, td, nearest)
+    if not contracts:
+        return [], f"CFFEX {prefix} {td} 无有效合约", {
+            "source": cached.get("source", ""), "trade_date": td}
+    meta = {"source": f"datahub:{cached.get('source', 'cffex_opt_daily')}",
+            "trade_date": td, "target": f"cffex:{prefix}", "rows": len(contracts)}
+    return contracts, "", meta
+
+
 def fetch_daily_contracts(symbol, trade_date=None, nearest=None):
     """DataHub 日线期权链 → contracts；返回 (contracts, error, meta)。"""
     cfg = symbol_cfg(symbol)
@@ -259,6 +307,9 @@ def fetch_daily_contracts(symbol, trade_date=None, nearest=None):
         return [], f"未知期权标的: {symbol}", {}
     target = cfg.get("daily")
     if not target:
+        if cfg.get("cffex_daily_prefix"):
+            return _fetch_cffex_daily_contracts(
+                symbol, cfg, _norm_date(trade_date), nearest)
         return [], f"DataHub 日线期权链不支持 {symbol}", {}
     td = _norm_date(trade_date)
     key = (target, td)
@@ -281,11 +332,15 @@ def fetch_daily_contracts(symbol, trade_date=None, nearest=None):
     if cached.get("error"):
         return [], cached["error"], {"source": cached.get("source", ""), "trade_date": td}
     source = cached.get("source", "datahub")
-    # akshare_board 只是当前看板快照，不能当历史日线
-    is_hist = "akshare_board" not in source
-    if td < _today_str() and not is_hist:
-        return [], f"DataHub {td} 仅返回实时看板({source})，拒绝冒充历史", {"source": source, "trade_date": td}
-    contracts = _rows_to_contracts(cached.get("rows", []), f"datahub:{source}", is_hist)
+    # akshare_board 只是当前 T 型看板快照（仅沪市、单月、无 OI），
+    # 任何日期都不能当正式日线；当日也应由调用方继续走实时链。
+    if "akshare_board" in source:
+        if td < _today_str():
+            err = f"DataHub {td} 仅返回实时看板({source})，拒绝冒充历史"
+        else:
+            err = f"DataHub {td} 日线仅返回实时看板({source})，不作为正式日线"
+        return [], err, {"source": source, "trade_date": td}
+    contracts = _rows_to_contracts(cached.get("rows", []), f"datahub:{source}", True)
     contracts = _filter_nearest(contracts, td, nearest)
     if not contracts:
         return [], f"DataHub {target} {td} 无有效合约", {"source": source, "trade_date": td}
@@ -371,6 +426,9 @@ def get_contracts(symbol, trade_date=None, exchange=None, nearest=None,
         d_contracts, d_err, d_meta = fetch_daily_contracts(symbol, td, nearest=nearest)
         if d_contracts:
             return d_contracts, "", d_meta
+        # 历史日期禁止回落实时链：实时链是今日快照，会与历史现货混用。
+        if td < _today_str():
+            return [], f"日线: {d_err}（历史日期 {td} 禁止回落实时链）", d_meta
         r_contracts, r_err, r_meta = fetch_realtime_contracts(
             symbol, td, nearest=nearest, allow_degraded=allow_degraded)
         if r_contracts:
@@ -637,8 +695,12 @@ def get_index_daily_df(code, start_date=None, end_date=None, lookback=None):
         return None
 
 
-def get_etf_daily_df(code, start_date=None, end_date=None):
-    """ETF 日线（统一走 DataHub get_etf_daily）。失败返回 None。"""
+def get_etf_daily_df(code, start_date=None, end_date=None, lookback=None):
+    """ETF 日线（统一走 DataHub get_etf_daily）。失败返回 None。
+
+    lookback 为从 end_date 往前回溯的自然日数（DataHub 会自动多取 10 天）；
+    不传时 DataHub 默认只取 30 自然日，长假附近可能不够算 HV20。
+    """
     dh, _ = _datahub()
     if dh is None:
         return None
@@ -648,7 +710,8 @@ def get_etf_daily_df(code, start_date=None, end_date=None):
     elif "." not in ts_code:
         ts_code = f"{ts_code}.SH" if ts_code.startswith(("5", "6")) else f"{ts_code}.SZ"
     try:
-        df = dh.get_etf_daily(ts_code=ts_code, start_date=start_date, end_date=end_date)
+        df = dh.get_etf_daily(ts_code=ts_code, start_date=start_date,
+                              end_date=end_date, lookback=lookback)
         if df is None or len(df) == 0 or "close" not in getattr(df, "columns", []):
             return None
         return df.copy()

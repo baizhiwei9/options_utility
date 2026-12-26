@@ -126,7 +126,10 @@ def fetch_spot_kline(sina_code, n=270):
     try:
         from calc import option_hub
         if sina_code.startswith(('sh5', 'sz15')):
-            df = option_hub.get_etf_daily_df(sina_code)
+            # ETF 也按 n+30 自然日回看：DataHub 默认只取 30 自然日，
+            # 长假附近可能不足 21 个交易日，导致 HV20 静默为 None。
+            df = option_hub.get_etf_daily_df(
+                sina_code, lookback=max(int(n) + 30, 300))
         else:
             df = option_hub.get_index_daily_df(sina_code, lookback=max(int(n) + 30, 300))
         if df is None or len(df) == 0:
